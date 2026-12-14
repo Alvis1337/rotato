@@ -158,6 +158,7 @@ object DailyPick {
                     (source.apiKey.isBlank() || (manifest.needsApiUser && source.apiUser.isBlank()))
                 ) return@async emptyList<BrainrotWallpaper>()
                 if (!PluginExecutor.canServe(manifest, false, source)) return@async emptyList<BrainrotWallpaper>()
+                if (!blocklist.allowsSource(manifest)) return@async emptyList<BrainrotWallpaper>()
                 val queries = buildList {
                     add(source.tags.trim())
                     if (source.tags.isBlank()) likedTags.shuffled().take(2).forEach { add(it) }

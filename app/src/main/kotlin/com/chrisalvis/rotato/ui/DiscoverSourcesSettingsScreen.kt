@@ -42,6 +42,7 @@ fun DiscoverSourcesSettingsScreen(
     val discoverBatchSize by viewModel.discoverBatchSize.collectAsStateWithLifecycle()
     val wifiOnlyDiscover by viewModel.wifiOnlyDiscover.collectAsStateWithLifecycle()
     val discoverDataSaver by viewModel.discoverDataSaver.collectAsStateWithLifecycle()
+    val strictNeverSources by viewModel.strictNeverSources.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -108,6 +109,12 @@ fun DiscoverSourcesSettingsScreen(
                             subtitle = "On mobile data, show small previews in the grid. Full quality on Wi-Fi.",
                             checked = discoverDataSaver,
                             onCheckedChange = { viewModel.setDiscoverDataSaver(it) }
+                        )
+                        SettingsToggleRow(
+                            title = "Strict Never filtering",
+                            subtitle = "While any tag is set to Never, skip Wallhaven, Reddit and photo sources. Their posts have no tags to check, so a blocked image could load.",
+                            checked = strictNeverSources,
+                            onCheckedChange = { viewModel.setStrictNeverSources(it) }
                         )
                     }
 

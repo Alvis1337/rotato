@@ -29,6 +29,8 @@ class FillHelper(private val context: Context) {
         val manifests = pluginRepo.installedManifests.first()
         val allSources = localSources.sources.first()
         val globalNsfw = prefs.nsfwMode.first()
+        // Fill respects the same blacklist, "Never" tags and blocked images as Discover.
+        val blocklist = com.chrisalvis.rotato.data.ContentBlocklist.load(context, globalNsfw)
         val candidates = allSources.filter { src ->
             if (!src.enabled) return@filter false
             if (pluginId != null && src.pluginId != pluginId) return@filter false
@@ -37,7 +39,7 @@ class FillHelper(private val context: Context) {
             // globalNsfw is a ceiling: a per-source or per-collection override can force SFW even
             // when NSFW mode is on, but can never re-enable NSFW once the global toggle is off.
             val effectiveNsfw = globalNsfw && src.nsfwEnabled != false && nsfwOverride != false
-            PluginExecutor.canServe(manifest, effectiveNsfw, src)
+            PluginExecutor.canServe(manifest, effectiveNsfw, src) && blocklist.allowsSource(manifest)
         }
         if (candidates.isEmpty()) return 0
 
@@ -48,8 +50,6 @@ class FillHelper(private val context: Context) {
             matchAny = matchAny,
         )
 
-        // Fill respects the same blacklist, "Never" tags and blocked images as Discover.
-        val blocklist = com.chrisalvis.rotato.data.ContentBlocklist.load(context, globalNsfw)
         val fetchFilters = filters.copy(serverExcludeTags = blocklist.tags.shuffled())
         var added = 0
         val shuffledCandidates = candidates.shuffled()

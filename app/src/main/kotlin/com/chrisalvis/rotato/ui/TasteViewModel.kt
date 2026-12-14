@@ -87,7 +87,10 @@ class TasteViewModel(app: Application) : AndroidViewModel(app) {
     val editingProfile: StateFlow<InterestProfile?> = _editingProfile
 
     fun setTagTier(tag: String, tier: TagTier, isNsfw: Boolean = false) {
-        viewModelScope.launch { tastePrefs.setTagTier(tag, tier, isNsfw) }
+        viewModelScope.launch {
+            tastePrefs.setTagTier(tag, tier, isNsfw)
+            if (tier == TagTier.NEVER) com.chrisalvis.rotato.data.warnSavedWithNeverTag(getApplication<Application>(), tag)
+        }
     }
 
     fun removeTagTier(tag: String, isNsfw: Boolean = false) {
@@ -98,6 +101,7 @@ class TasteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             tastePrefs.removeTagTier(tag, fromIsNsfw)
             tastePrefs.setTagTier(tag, tier, !fromIsNsfw)
+            if (tier == TagTier.NEVER) com.chrisalvis.rotato.data.warnSavedWithNeverTag(getApplication<Application>(), tag)
         }
     }
 

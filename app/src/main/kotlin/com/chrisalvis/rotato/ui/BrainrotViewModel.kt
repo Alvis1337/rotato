@@ -431,6 +431,12 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     _selectedItem.update { sel -> sel?.takeUnless(blocklist::blocks) }
                 }
         }
+        // Strict Never filtering turned on or off: the set of sources changes, so start over.
+        viewModelScope.launch {
+            prefs.strictNeverSources.distinctUntilChanged().drop(1).collect {
+                if (!_noSources.value) loadMore(reset = true)
+            }
+        }
         // Content filter or NSFW mode flipped elsewhere (Settings): what's on screen and the
         // cached queries were built for the old mode, so start over.
         viewModelScope.launch {
@@ -557,7 +563,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             // The global blacklist, "Never" tags and blocked images always apply, whether or not
             // "Align with interests" is on; active profiles' excludes are added on top.
             val baseBlocklist = ContentBlocklist.load(ctx, nsfw)
-            val blocklist = ContentBlocklist(baseBlocklist.tags + profileExcludes, baseBlocklist.urls)
+            val blocklist = ContentBlocklist(baseBlocklist.tags + profileExcludes, baseBlocklist.urls, baseBlocklist.skipsUntaggedSources)
             // Sites only take a few excludes, so which blocked tags they get is picked at random
             // and kept while the blocklist stays the same; anything not sent is filtered below.
             if (serverExcludeOrder.first != blocklist.tags) serverExcludeOrder = blocklist.tags to blocklist.tags.shuffled()
@@ -762,6 +768,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             emptyList()
         }
         val skipped = mutableListOf<Pair<String, String>>()
+        val blocklist = ContentBlocklist.load(getApplication<Application>().applicationContext, nsfw)
         return sources.first()
             .mapNotNull { source ->
                 val manifest: PluginManifest = pluginRepository.getManifest(source.pluginId) ?: return@mapNotNull null
@@ -779,6 +786,12 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 val effectiveNsfw = nsfw && source.nsfwEnabled != false
                 if (!PluginExecutor.canServe(manifest, effectiveNsfw, source)) {
                     skipped += label to if (effectiveNsfw) "SFW only" else "NSFW only"
+                    return@mapNotNull null
+                }
+                // Strict Never filtering: posts from here carry no tags to check, so a blocked
+                // one couldn't be caught before its image loads.
+                if (!blocklist.allowsSource(manifest)) {
+                    skipped += label to "can't be checked for Never tags"
                     return@mapNotNull null
                 }
                 // Videos only: sites that never carry video sit out; boorus search their video tag
@@ -1399,7 +1412,10 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     fun addTagToTier(tag: String, tier: TagTier, isNsfw: Boolean) {
         viewModelScope.launch {
             tastePrefs.setTagTier(tag.trim().lowercase(), tier, isNsfw)
-            if (tier == TagTier.NEVER) loadMore(reset = true)
+            if (tier == TagTier.NEVER) {
+                loadMore(reset = true)
+                com.chrisalvis.rotato.data.warnSavedWithNeverTag(getApplication<Application>(), tag)
+            }
         }
     }
 

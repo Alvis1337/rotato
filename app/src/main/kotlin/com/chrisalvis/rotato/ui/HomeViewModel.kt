@@ -616,6 +616,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { preferences.setWifiOnlyDiscover(enabled) }
     }
 
+    val strictNeverSources: StateFlow<Boolean> = preferences.strictNeverSources
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    fun setStrictNeverSources(enabled: Boolean) {
+        viewModelScope.launch { preferences.setStrictNeverSources(enabled) }
+    }
+
     val discoverDataSaver: StateFlow<Boolean> = preferences.discoverDataSaver
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 

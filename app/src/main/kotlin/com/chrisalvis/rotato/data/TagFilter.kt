@@ -19,7 +19,16 @@ fun BrainrotWallpaper.hasAnyTag(normalizedTags: Set<String>): Boolean =
     normalizedTags.isNotEmpty() && tags.any { normalizeTag(it) in normalizedTags }
 
 /** Tags and URLs that must never be added: the global blacklist, "Never" tiers and blocked images. */
-class ContentBlocklist(val tags: Set<String>, val urls: Set<String>) {
+class ContentBlocklist(
+    val tags: Set<String>,
+    val urls: Set<String>,
+    /** Strict mode is on and something is blocked: sources without tags sit out. */
+    val skipsUntaggedSources: Boolean = false,
+) {
+    /** False for a source whose posts can't be checked against Never tags while strict mode is on. */
+    fun allowsSource(manifest: com.chrisalvis.rotato.data.plugins.PluginManifest): Boolean =
+        !skipsUntaggedSources || com.chrisalvis.rotato.data.plugins.PluginExecutor.carriesTags(manifest)
+
     /**
      * True when [wp] must not be shown. A blocked post's image URLs are also handed to
      * [BlockedImageGate], so if one is ever passed to an image loader anyway the request is
@@ -47,8 +56,12 @@ class ContentBlocklist(val tags: Set<String>, val urls: Set<String>) {
             val never = tiers.filter { it.value == TagTier.NEVER }.map { it.key }
             val tags = (prefs.globalBlacklist.first() + never).mapTo(HashSet(), ::normalizeTag)
             val urls = prefs.blockedUrls.first()
-            BlockedImageGate.update(tags, urls)
-            return ContentBlocklist(tags, urls)
+            // Saved images stay the user's call: the gate never refuses one, even with a Never tag.
+            val saved = LocalListsPreferences(context).allWallpapers.first()
+                .flatMapTo(HashSet()) { listOf(it.thumbUrl, it.sampleUrl, it.fullUrl) }
+            BlockedImageGate.update(tags, urls, saved)
+            val strict = prefs.strictNeverSources.first() && tags.isNotEmpty()
+            return ContentBlocklist(tags, urls, strict)
         }
     }
 }
@@ -66,12 +79,15 @@ object BlockedImageGate {
 
     @Volatile private var activeTags: Set<String> = emptySet()
     @Volatile private var activeUrls: Set<String> = emptySet()
+    /** Images saved in the Library, which load whatever their tags. */
+    @Volatile private var savedUrls: Set<String> = emptySet()
     /** Image URL → why its post was blocked: tags, or [BY_URL] + the blocked image's URL. */
     private val seen = ConcurrentHashMap<String, Set<String>>()
 
-    fun update(tags: Set<String>, urls: Set<String>) {
+    fun update(tags: Set<String>, urls: Set<String>, saved: Set<String>) {
         activeTags = tags
         activeUrls = urls
+        savedUrls = saved.mapTo(HashSet(), ::canonical)
     }
 
     fun record(wp: BrainrotWallpaper, matchedTags: List<String>) {
@@ -89,7 +105,9 @@ object BlockedImageGate {
 
     fun refuses(url: String): Boolean {
         if (url in activeUrls) return true
-        val reasons = seen[canonical(url)] ?: return false
+        val key = canonical(url)
+        if (key in savedUrls) return false
+        val reasons = seen[key] ?: return false
         val tags = activeTags
         val urls = activeUrls
         return reasons.any { if (it.startsWith(BY_URL)) it.substring(BY_URL.length) in urls else it in tags }
@@ -108,5 +126,24 @@ object BlockedImageGate {
         } else {
             chain.proceed(req)
         }
+    }
+}
+
+/**
+ * Heads-up after [tag] is set to Never: saved images carrying it stay in the Library and keep
+ * rotating (that's the user's call), so say how many there are.
+ */
+suspend fun warnSavedWithNeverTag(context: Context, tag: String) {
+    val key = normalizeTag(tag)
+    if (key.isBlank()) return
+    val count = LocalListsPreferences(context).allWallpapers.first()
+        .distinctBy { it.fullUrl.ifBlank { "${it.source}:${it.sourceId}" } }
+        .count { entry -> entry.tags.any { normalizeTag(it) == key } }
+    if (count == 0) return
+    val label = tag.trim().replace('_', ' ')
+    val text = if (count == 1) "1 saved image in your Library is tagged \"$label\". It stays there and in rotation."
+        else "$count saved images in your Library are tagged \"$label\". They stay there and in rotation."
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+        android.widget.Toast.makeText(context.applicationContext, text, android.widget.Toast.LENGTH_LONG).show()
     }
 }

@@ -109,6 +109,14 @@ object PluginExecutor {
             ?: used.maxByOrNull { it.second })?.first
     }
 
+    /**
+     * Sources whose search results don't carry the post's tags (Wallhaven returns none, Reddit
+     * only the subreddit, photo sites a caption), so a Never tag can't be checked on them.
+     */
+    private val UNTAGGED_PROTOCOLS = setOf(Protocol.WALLHAVEN, Protocol.REDDIT, Protocol.BING, Protocol.WIKIMEDIA, Protocol.UNSPLASH)
+
+    fun carriesTags(manifest: PluginManifest): Boolean = manifest.protocol !in UNTAGGED_PROTOCOLS
+
     fun canServe(manifest: PluginManifest, nsfw: Boolean, source: LocalSource): Boolean =
         engineFor(manifest)?.canServe(manifest, nsfw, source) ?: false
 }

@@ -191,7 +191,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         val sources = localSources.sources.first().filter { it.enabled }.mapNotNull { src ->
             val manifest = manifests.find { it.id.equals(src.pluginId, ignoreCase = true) } ?: return@mapNotNull null
             val nsfw = globalNsfw && src.nsfwEnabled != false
-            if (!PluginExecutor.canServe(manifest, nsfw, src)) null else Triple(src, manifest, nsfw)
+            if (!PluginExecutor.canServe(manifest, nsfw, src) || !blocklist.allowsSource(manifest)) null else Triple(src, manifest, nsfw)
         }
         val results = kotlinx.coroutines.coroutineScope {
             sources.map { (src, manifest, nsfw) ->
@@ -269,6 +269,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 if (tier == com.chrisalvis.rotato.data.TagTier.NEVER) "Discover won't show \"${tag.replace('_', ' ')}\" anymore"
                 else "Discover will show more \"${tag.replace('_', ' ')}\""
             )
+            if (tier == com.chrisalvis.rotato.data.TagTier.NEVER) com.chrisalvis.rotato.data.warnSavedWithNeverTag(app, tag)
         }
     }
 
@@ -752,6 +753,8 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         val manifests = pluginRepo.installedManifests.first()
         val allSources = localSources.sources.first()
         val globalNsfw = prefs.nsfwMode.first()
+        // Fill respects the same blacklist, "Never" tags and blocked images as Discover.
+        val blocklist = com.chrisalvis.rotato.data.ContentBlocklist.load(app, globalNsfw)
         val candidates = allSources.filter { src ->
             if (!src.enabled) return@filter false
             if (pluginId != null && src.pluginId != pluginId) return@filter false
@@ -760,7 +763,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             // globalNsfw is a ceiling: a per-source or per-collection override can force SFW even
             // when NSFW mode is on, but can never re-enable NSFW once the global toggle is off.
             val effectiveNsfwForSource = globalNsfw && src.nsfwEnabled != false && nsfwOverride != false
-            PluginExecutor.canServe(manifest, effectiveNsfwForSource, src)
+            PluginExecutor.canServe(manifest, effectiveNsfwForSource, src) && blocklist.allowsSource(manifest)
         }
         if (candidates.isEmpty()) {
             throw IllegalStateException("No compatible active sources found. Enable sources in Settings → Sources.")
@@ -772,8 +775,6 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             matchAny = matchAny,
         )
         Log.d("BrowseViewModel", "fillCollectionFromSources: tags=\"$tags\" count=$count candidates=${candidates.size} nsfwOverride=$nsfwOverride globalNsfw=$globalNsfw")
-        // Fill respects the same blacklist, "Never" tags and blocked images as Discover.
-        val blocklist = com.chrisalvis.rotato.data.ContentBlocklist.load(app, globalNsfw)
         val fetchFilters = filters.copy(serverExcludeTags = blocklist.tags.shuffled())
         var added = 0
         val shuffledCandidates = candidates.shuffled()

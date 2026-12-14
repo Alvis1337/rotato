@@ -73,6 +73,7 @@ class RotatoPreferences(private val context: Context) {
         val IGNORED_UPDATE_VERSION = intPreferencesKey("ignored_update_version")
         val COLLECTION_SORT_ORDER = stringPreferencesKey("collection_sort_order")
         val WIFI_ONLY_DISCOVER = booleanPreferencesKey("wifi_only_discover")
+        val STRICT_NEVER_SOURCES = booleanPreferencesKey("strict_never_sources")
         val PLUGIN_SYSTEM_INTRO_SHOWN = booleanPreferencesKey("plugin_system_intro_shown")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
@@ -947,6 +948,19 @@ class RotatoPreferences(private val context: Context) {
 
     suspend fun setWifiOnlyDiscover(enabled: Boolean) {
         context.dataStore.edit { it[WIFI_ONLY_DISCOVER] = enabled }
+    }
+
+    /**
+     * Strict Never filtering: while any tag is blocked, sources whose posts carry no tags to
+     * check (Wallhaven search, Reddit, photo sites) are left out, so nothing blocked can load
+     * from them. On by default.
+     */
+    val strictNeverSources: Flow<Boolean> = context.dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { it[STRICT_NEVER_SOURCES] ?: true }
+
+    suspend fun setStrictNeverSources(enabled: Boolean) {
+        context.dataStore.edit { it[STRICT_NEVER_SOURCES] = enabled }
     }
 
     /** True once the user has dismissed the plugin-system migration notice. */
