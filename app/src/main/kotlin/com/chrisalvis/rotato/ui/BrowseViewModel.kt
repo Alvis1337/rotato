@@ -484,10 +484,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     private val _isCheckingLinks = MutableStateFlow(false)
     val isCheckingLinks: StateFlow<Boolean> = _isCheckingLinks.asStateFlow()
 
-    private val healthClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .build()
+    private val healthClient: OkHttpClient = com.chrisalvis.rotato.data.SharedHttp.withTimeouts(8, 8)
 
     private var linkCheckJob: Job? = null
 

@@ -28,10 +28,7 @@ object AnimeTagResolver {
     private const val CATEGORY_COPYRIGHT = 3
     private const val CATEGORY_CHARACTER = 4
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val http: OkHttpClient = SharedHttp.withTimeouts(10, 15)
 
     private val SEASON_SUFFIX = Regex(
         "(?i)(?:\\s+|\\s*[:\\-–]\\s*)(the\\s+)?(\\d+(st|nd|rd|th)\\s+season|season\\s*\\d+|s\\d+|part\\s*\\d+|cour\\s*\\d+|" +

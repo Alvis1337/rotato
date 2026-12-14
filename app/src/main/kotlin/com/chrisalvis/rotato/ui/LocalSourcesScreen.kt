@@ -79,7 +79,7 @@ class LocalSourcesViewModel(app: Application) : AndroidViewModel(app) {
     val installedManifests: StateFlow<List<PluginManifest>> = pluginRepository.installedManifests
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val httpClient = OkHttpClient()
+    private val httpClient: OkHttpClient = com.chrisalvis.rotato.data.SharedHttp.base
 
     private val _keyValidationState = MutableStateFlow<Map<String, Boolean?>>(emptyMap())
     val keyValidationState: StateFlow<Map<String, Boolean?>> = _keyValidationState.asStateFlow()

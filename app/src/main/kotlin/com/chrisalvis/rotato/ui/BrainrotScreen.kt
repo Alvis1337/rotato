@@ -195,6 +195,7 @@ fun BrainrotScreen(
     val noResults by vm.noResults.collectAsStateWithLifecycle()
     val noResultsReason by vm.noResultsReason.collectAsStateWithLifecycle()
     val noSources by vm.noSources.collectAsStateWithLifecycle()
+    val strictSkipped by vm.strictSkippedSources.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val selectedListId by vm.selectedListId.collectAsStateWithLifecycle()
     val nsfwMode by vm.nsfwMode.collectAsStateWithLifecycle()
@@ -675,7 +676,9 @@ fun BrainrotScreen(
                         onClearSearch = { vm.setSearchQuery("") },
                         onDisableWifiOnly = { vm.setWifiOnly(false) },
                         onOpenSearch = { showSearch = true },
-                        onOpenSettings = { showSettings = true }
+                        onOpenSettings = { showSettings = true },
+                        strictSkipped = strictSkipped,
+                        onTurnOffStrict = { vm.turnOffStrictNeverSources() },
                     )
                     loading && gridItems.isEmpty() -> Column(
                         modifier = Modifier
@@ -773,6 +776,7 @@ fun BrainrotScreen(
                                                     Spacer(Modifier.width(6.dp))
                                                     Text("Load more anyway")
                                                 }
+                                                StrictSkipNote(strictSkipped, onTurnOff = { vm.turnOffStrictNeverSources() })
                                             }
                                         }
                                     }
@@ -835,6 +839,7 @@ fun BrainrotScreen(
                                                     Spacer(Modifier.width(6.dp))
                                                     Text("Load more anyway")
                                                 }
+                                                StrictSkipNote(strictSkipped, onTurnOff = { vm.turnOffStrictNeverSources() })
                                             }
                                         }
                                     }
@@ -2574,6 +2579,28 @@ private fun OnboardingStep(number: String, description: String) {
     }
 }
 
+/**
+ * Says which sources strict Never filtering is leaving out, with a way to let them back in.
+ * Without it a feed made mostly of untagged sources ran dry with no reason given.
+ */
+@Composable
+private fun StrictSkipNote(names: List<String>, onTurnOff: () -> Unit) {
+    if (names.isEmpty()) return
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    ) {
+        Text(
+            "Strict Never filtering is skipping ${names.joinToString(", ")}: " +
+                "their posts have no tags, so Never tags can't be checked.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            textAlign = TextAlign.Center,
+        )
+        TextButton(onClick = onTurnOff) { Text("Include them anyway") }
+    }
+}
+
 @Composable
 private fun NoResultsState(
     searchQuery: String,
@@ -2582,7 +2609,9 @@ private fun NoResultsState(
     onClearSearch: () -> Unit,
     onDisableWifiOnly: () -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    strictSkipped: List<String> = emptyList(),
+    onTurnOffStrict: () -> Unit = {},
 ) {
     val subtitle = when (noResultsReason) {
         NoResultsReason.WIFI_ONLY -> "Wi-Fi only mode is on — connect to Wi-Fi or disable it in Settings."
@@ -2621,6 +2650,7 @@ private fun NoResultsState(
             } else {
                 Button(onClick = onRetry) { Text("Retry") }
             }
+            StrictSkipNote(strictSkipped, onTurnOff = onTurnOffStrict)
         }
 
         Row(

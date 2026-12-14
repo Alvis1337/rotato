@@ -1,13 +1,19 @@
 package com.chrisalvis.rotato.data
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * One spelling for tag comparisons. Boorus write "hatsune_miku" while Zerochan and Wallhaven
@@ -57,12 +63,56 @@ class ContentBlocklist(
             val tags = (prefs.globalBlacklist.first() + never).mapTo(HashSet(), ::normalizeTag)
             val urls = prefs.blockedUrls.first()
             // Saved images stay the user's call: the gate never refuses one, even with a Never tag.
-            val saved = LocalListsPreferences(context).allWallpapers.first()
-                .flatMapTo(HashSet()) { listOf(it.thumbUrl, it.sampleUrl, it.fullUrl) }
-            BlockedImageGate.update(tags, urls, saved)
+            SavedImageUrls.awaitWatching(context)
+            BlockedImageGate.update(tags, urls)
             val strict = prefs.strictNeverSources.first() && tags.isNotEmpty()
             return ContentBlocklist(tags, urls, strict)
         }
+    }
+}
+
+/**
+ * Image URLs of everything saved in the Library, kept current by watching the Library instead of
+ * re-reading it: [ContentBlocklist.load] runs on every Discover page, and reading every saved item
+ * each time got slower as the Library grew.
+ */
+private object SavedImageUrls {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var watching = false
+    @Volatile private var firstLoad = CompletableDeferred<Unit>()
+
+    /** Starts watching on first use, and waits only until the first read has landed. */
+    suspend fun awaitWatching(context: Context) {
+        val ready = synchronized(this) {
+            if (!watching) {
+                watching = true
+                val signal = CompletableDeferred<Unit>().also { firstLoad = it }
+                val app = context.applicationContext
+                scope.launch {
+                    try {
+                        LocalListsPreferences(app).allWallpapers
+                            .map { all ->
+                                all.flatMapTo(HashSet()) { listOf(it.thumbUrl, it.sampleUrl, it.fullUrl) }
+                                    .filterTo(HashSet()) { it.isNotBlank() }
+                            }
+                            .distinctUntilChanged()
+                            .collect { saved ->
+                                BlockedImageGate.setSaved(saved)
+                                signal.complete(Unit)
+                            }
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        AppErrorLog.log("TagFilter", "Library watch stopped: ${e.message}", e)
+                    } finally {
+                        // Keep the last known saved set; the next load starts watching again.
+                        synchronized(this@SavedImageUrls) { watching = false }
+                        signal.complete(Unit)
+                    }
+                }
+            }
+            firstLoad
+        }
+        ready.await()
     }
 }
 
@@ -81,22 +131,33 @@ object BlockedImageGate {
     @Volatile private var activeUrls: Set<String> = emptySet()
     /** Images saved in the Library, which load whatever their tags. */
     @Volatile private var savedUrls: Set<String> = emptySet()
-    /** Image URL → why its post was blocked: tags, or [BY_URL] + the blocked image's URL. */
-    private val seen = ConcurrentHashMap<String, Set<String>>()
+    /** Most URLs remembered at once; past this the least recently used are forgotten first. */
+    private const val MAX_SEEN = 20_000
+    /**
+     * Image URL → why its post was blocked: tags, or [BY_URL] + the blocked image's URL. Least
+     * recently used order, so a long session drops its oldest entries rather than all of them
+     * (it used to clear the whole map, forgetting every blocked image at once).
+     */
+    private val seen = object : LinkedHashMap<String, Set<String>>(1024, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<String>>?) = size > MAX_SEEN
+    }
 
-    fun update(tags: Set<String>, urls: Set<String>, saved: Set<String>) {
+    fun update(tags: Set<String>, urls: Set<String>) {
         activeTags = tags
         activeUrls = urls
+    }
+
+    /** Called when the Library changes, not on every page load: canonicalising every URL isn't free. */
+    fun setSaved(saved: Set<String>) {
         savedUrls = saved.mapTo(HashSet(), ::canonical)
     }
 
     fun record(wp: BrainrotWallpaper, matchedTags: List<String>) {
         val reasons = matchedTags.toSet() +
             listOf(wp.fullUrl, wp.thumbUrl).filter { it.isNotBlank() && it in activeUrls }.map { BY_URL + it }
-        // Bounded: a long session of heavily blocked pages mustn't grow this without limit.
-        if (seen.size > 20_000) seen.clear()
-        listOf(wp.thumbUrl, wp.sampleUrl, wp.fullUrl).forEach { url ->
-            if (url.isNotBlank()) seen.merge(canonical(url), reasons) { a, b -> a + b }
+        val keys = listOf(wp.thumbUrl, wp.sampleUrl, wp.fullUrl).filter { it.isNotBlank() }.map(::canonical)
+        synchronized(seen) {
+            keys.forEach { key -> seen[key] = seen[key]?.plus(reasons) ?: reasons }
         }
     }
 
@@ -107,7 +168,7 @@ object BlockedImageGate {
         if (url in activeUrls) return true
         val key = canonical(url)
         if (key in savedUrls) return false
-        val reasons = seen[key] ?: return false
+        val reasons = synchronized(seen) { seen[key] } ?: return false
         val tags = activeTags
         val urls = activeUrls
         return reasons.any { if (it.startsWith(BY_URL)) it.substring(BY_URL.length) in urls else it in tags }

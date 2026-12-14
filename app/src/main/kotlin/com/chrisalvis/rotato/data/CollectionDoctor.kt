@@ -33,10 +33,7 @@ data class DoctorReport(
  * their image link has changed, so a dead link is first looked up again by post id on its site.
  */
 object CollectionDoctor {
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val http: OkHttpClient = SharedHttp.withTimeouts(10, 15)
 
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 

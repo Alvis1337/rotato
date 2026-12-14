@@ -50,11 +50,12 @@ object GelbooruEngine : PluginEngine() {
         val base = baseUrl(manifest, source)
         val apiBase = "$base/index.php?page=dapi&s=post&q=index&json=1"
         val extras = manifest.extras
-        val tagQuery = buildTagQuery(query, nsfw, extras, filters, manifest.maxTagCount)
         val authSuffix = buildAuthSuffix(source)
-        val url = "$apiBase&limit=$limit&tags=${tagQuery.urlEncode()}$authSuffix"
-
-        val arr = loadPage(url, base, tagQuery, authSuffix, limit, extras) ?: return@onIO null
+        val arr = withExcludeFallback<org.json.JSONArray>(manifest.id, filters, { it.length() == 0 }) { f ->
+            val tagQuery = buildTagQuery(query, nsfw, extras, f, manifest.maxTagCount)
+            val url = "$apiBase&limit=$limit&tags=${tagQuery.urlEncode()}$authSuffix"
+            loadPage(url, base, tagQuery, authSuffix, limit, extras)
+        } ?: return@onIO null
 
         val post = pickFiltered(arr, filters, exclude) { obj ->
             postId(obj) to (obj.optInt("width") to obj.optInt("height"))
@@ -75,14 +76,15 @@ object GelbooruEngine : PluginEngine() {
         val base = baseUrl(manifest, source)
         val apiBase = "$base/index.php?page=dapi&s=post&q=index&json=1"
         val extras = manifest.extras
-        val tagQuery = buildTagQuery(query, nsfw, extras, filters, manifest.maxTagCount)
         val authSuffix = buildAuthSuffix(source)
         // Gelbooru-style sites return at most 100 per page; asking for 200 made the random page
         // maths skip the second half of the results.
         val pageSize = limit.coerceAtMost(100)
-        val url = "$apiBase&limit=$pageSize&tags=${tagQuery.urlEncode()}$authSuffix"
-
-        val arr = loadPage(url, base, tagQuery, authSuffix, pageSize, extras) ?: return@onIO emptyList()
+        val arr = withExcludeFallback<org.json.JSONArray>(manifest.id, filters, { it.length() == 0 }) { f ->
+            val tagQuery = buildTagQuery(query, nsfw, extras, f, manifest.maxTagCount)
+            val url = "$apiBase&limit=$pageSize&tags=${tagQuery.urlEncode()}$authSuffix"
+            loadPage(url, base, tagQuery, authSuffix, pageSize, extras)
+        } ?: return@onIO emptyList()
 
         (0 until arr.length()).mapNotNull { i ->
             val post = arr.optJSONObject(i) ?: return@mapNotNull null

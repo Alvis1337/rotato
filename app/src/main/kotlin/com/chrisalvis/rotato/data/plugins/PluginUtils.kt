@@ -12,12 +12,30 @@ import java.util.concurrent.TimeUnit
 
 internal val BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-internal val http = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(20, TimeUnit.SECONDS)
-    .build()
+internal val http = com.chrisalvis.rotato.data.SharedHttp.withTimeouts(15, 20)
 
 internal fun String.urlEncode() = URLEncoder.encode(this, "UTF-8")
+
+/**
+ * Loads with the blocked-tag excludes first, then once more without them if the site refused the
+ * search or returned nothing. The tag limits the excludes are fitted to are best guesses; a site
+ * that counts differently answers an over-limit search with an error, and the source went dry.
+ * Posts from the retry are still filtered on the phone, so nothing blocked gets through.
+ */
+internal inline fun <T> withExcludeFallback(
+    pluginId: String,
+    filters: com.chrisalvis.rotato.data.BrainrotFilters,
+    isEmpty: (T) -> Boolean,
+    load: (com.chrisalvis.rotato.data.BrainrotFilters) -> T?,
+): T? {
+    val first = load(filters)
+    if (filters.serverExcludeTags.isEmpty() || (first != null && !isEmpty(first))) return first
+    val second = load(filters.copy(serverExcludeTags = emptyList())) ?: return first
+    if (first == null && !isEmpty(second)) {
+        com.chrisalvis.rotato.data.AppErrorLog.log(pluginId, "Search with Never-tag excludes was refused; retried without them")
+    }
+    return second
+}
 
 internal fun getJson(url: String, vararg headers: Pair<String, String>): JSONObject? = try {
     val req = Request.Builder().url(url)

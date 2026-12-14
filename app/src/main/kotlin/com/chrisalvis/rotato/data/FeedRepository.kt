@@ -304,10 +304,6 @@ class FeedRepository(private val imageDir: File) {
 
     companion object {
         // Shared client — reusing thread pool and connection pool across all FeedRepository instances.
-        val httpClient: OkHttpClient = OkHttpClient.Builder()
-            .addInterceptor(BlockedImageGate.interceptor)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .build()
+        val httpClient: OkHttpClient = SharedHttp.base
     }
 }

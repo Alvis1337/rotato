@@ -104,9 +104,9 @@ class RotatoApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
-        val client = OkHttpClient.Builder()
-            // First, so an image from a post a Never tag blocked is never requested from its site.
-            .addInterceptor(com.chrisalvis.rotato.data.BlockedImageGate.interceptor)
+        // From the shared stack, whose first interceptor is the Never-tag gate: an image from a
+        // post a Never tag blocked is never requested from its site.
+        val client = com.chrisalvis.rotato.data.SharedHttp.base.newBuilder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
                 val host = req.url.host

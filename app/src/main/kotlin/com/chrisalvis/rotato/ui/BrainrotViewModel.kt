@@ -155,6 +155,14 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     private val _noResultsReason = MutableStateFlow<NoResultsReason?>(null)
     val noResultsReason: StateFlow<NoResultsReason?> = _noResultsReason.asStateFlow()
 
+    /**
+     * Sources sitting out because strict Never filtering is on and they carry no tags. Shown in
+     * Discover's empty and end-of-feed states; without it the feed just ran dry with no reason
+     * unless a search was typed in.
+     */
+    private val _strictSkippedSources = MutableStateFlow<List<String>>(emptyList())
+    val strictSkippedSources: StateFlow<List<String>> = _strictSkippedSources.asStateFlow()
+
     private val _noSources = MutableStateFlow(false)
     val noSources: StateFlow<Boolean> = _noSources.asStateFlow()
 
@@ -791,7 +799,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 // Strict Never filtering: posts from here carry no tags to check, so a blocked
                 // one couldn't be caught before its image loads.
                 if (!blocklist.allowsSource(manifest)) {
-                    skipped += label to "can't be checked for Never tags"
+                    skipped += label to STRICT_SKIP_REASON
                     return@mapNotNull null
                 }
                 // Videos only: sites that never carry video sit out; boorus search their video tag
@@ -817,6 +825,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             .also { requests ->
+                _strictSkippedSources.value = skipped.filter { it.second == STRICT_SKIP_REASON }.map { it.first }.distinct()
                 if (trackCoverage) _searchCoverage.update { _ ->
                     requests.map { SourceCoverage(sourceLabel(it.source), found = 0) } +
                         skipped.map { (name, why) -> SourceCoverage(name, found = 0, skipped = why) }
@@ -827,6 +836,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** How hard taste pulls a batch's order: one standard deviation above average ≈ e times as likely to lead. */
         const val TASTE_PULL = 1.0
+        const val STRICT_SKIP_REASON = "can't be checked for Never tags"
         /** API families whose sites carry video posts. */
         val VIDEO_PROTOCOLS = setOf(Protocol.GELBOORU, Protocol.DANBOORU, Protocol.REDDIT)
     }
@@ -1277,6 +1287,11 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setHandsFreeInterval(secs: Int) {
         viewModelScope.launch { prefs.setHandsFreeInterval(secs) }
+    }
+
+    /** Lets untagged sources back into Discover; the strict-mode collector above reloads the feed. */
+    fun turnOffStrictNeverSources() {
+        viewModelScope.launch { prefs.setStrictNeverSources(false) }
     }
 
     fun setWifiOnly(enabled: Boolean) {

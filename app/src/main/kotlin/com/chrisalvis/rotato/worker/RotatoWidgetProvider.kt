@@ -82,10 +82,7 @@ class RotatoWidgetProvider : AppWidgetProvider() {
         const val ACTION_BACK = "com.chrisalvis.rotato.WIDGET_BACK"
         const val ACTION_REFRESH_WIDGET = "com.chrisalvis.rotato.WIDGET_REFRESH"
 
-        private val httpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build()
+        private val httpClient: OkHttpClient = com.chrisalvis.rotato.data.SharedHttp.withTimeouts(15, 20)
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val widgetRequestCounter = AtomicInteger(0)
         private val latestRequestByWidget = ConcurrentHashMap<Int, Int>()

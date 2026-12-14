@@ -26,9 +26,9 @@ object WallhavenEngine : PluginEngine() {
     ): BrainrotWallpaper? = onIO {
         if (!canServe(manifest, nsfw, source)) return@onIO null
         val base = baseUrl(manifest, source)
-        val url = buildUrl(base, query, source, nsfw, filters, manifest)
-        val json = getJson(url) ?: return@onIO null
-        val data = json.optJSONArray("data") ?: return@onIO null
+        val data = withExcludeFallback<org.json.JSONArray>(manifest.id, filters, { it.length() == 0 }) { f ->
+            getJson(buildUrl(base, query, source, nsfw, f, manifest))?.optJSONArray("data")
+        } ?: return@onIO null
         val post = pickRandom(data, exclude) ?: return@onIO null
         buildWallpaper(post, base, manifest, query)
     }
@@ -44,9 +44,9 @@ object WallhavenEngine : PluginEngine() {
     ): List<BrainrotWallpaper> = onIO {
         if (!canServe(manifest, nsfw, source)) return@onIO emptyList()
         val base = baseUrl(manifest, source)
-        val url = buildUrl(base, query, source, nsfw, filters, manifest)
-        val json = getJson(url) ?: return@onIO emptyList()
-        val data = json.optJSONArray("data") ?: return@onIO emptyList()
+        val data = withExcludeFallback<org.json.JSONArray>(manifest.id, filters, { it.length() == 0 }) { f ->
+            getJson(buildUrl(base, query, source, nsfw, f, manifest))?.optJSONArray("data")
+        } ?: return@onIO emptyList()
         (0 until data.length()).mapNotNull { i ->
             val post = data.optJSONObject(i) ?: return@mapNotNull null
             if (exclude.contains(post.optString("id"))) return@mapNotNull null

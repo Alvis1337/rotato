@@ -20,8 +20,9 @@ object MoebooruEngine : PluginEngine() {
     ): BrainrotWallpaper? = onIO {
         if (!canServe(manifest, nsfw, source)) return@onIO null
         val base = baseUrl(manifest, source)
-        val tagQuery = buildTagQuery(query, nsfw, filters, manifest)
-        val arr = getJsonArray("$base/post.json?tags=${tagQuery.urlEncode()}&limit=20") ?: return@onIO null
+        val arr = withExcludeFallback<org.json.JSONArray>(manifest.id, filters, { it.length() == 0 }) { f ->
+            getJsonArray("$base/post.json?tags=${buildTagQuery(query, nsfw, f, manifest).urlEncode()}&limit=20")
+        } ?: return@onIO null
         val post = run {
             for (i in (0 until arr.length()).shuffled()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -46,8 +47,9 @@ object MoebooruEngine : PluginEngine() {
     ): List<BrainrotWallpaper> = onIO {
         if (!canServe(manifest, nsfw, source)) return@onIO emptyList()
         val base = baseUrl(manifest, source)
-        val tagQuery = buildTagQuery(query, nsfw, filters, manifest)
-        val arr = getJsonArray("$base/post.json?tags=${tagQuery.urlEncode()}&limit=${limit.coerceAtMost(100)}") ?: return@onIO emptyList()
+        val arr = withExcludeFallback<org.json.JSONArray>(manifest.id, filters, { it.length() == 0 }) { f ->
+            getJsonArray("$base/post.json?tags=${buildTagQuery(query, nsfw, f, manifest).urlEncode()}&limit=${limit.coerceAtMost(100)}")
+        } ?: return@onIO emptyList()
         (0 until arr.length()).mapNotNull { i ->
             val obj = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = obj.optInt("id", 0).toString()
