@@ -1,6 +1,8 @@
 # Rotato for iOS
 
-A SwiftUI port of [Rotato for Android](https://github.com/Alvis1337/rotato). iOS 17+, iPhone.
+The iPhone version of Rotato, a SwiftUI port of the Android app in this repository. iOS 17+, iPhone.
+
+It lived in [Alvis1337/rotato-ios](https://github.com/Alvis1337/rotato-ios) until December 2026 and moved here, history included, so both apps change together.
 
 ## Layout
 
@@ -17,9 +19,9 @@ See [PARITY.md](PARITY.md) for what's ported from Android and what isn't yet.
 
 ## Install a build
 
-Download the IPA from the [latest release](https://github.com/Alvis1337/rotato-ios/releases/latest)
-(or, for the newest commit, from any run's artifacts under Actions → iOS build). Every push builds an unsigned `Rotato.ipa` in GitHub Actions (Actions → iOS build → the run's
-artifacts). Install it with [Sideloadly](https://sideloadly.io) or AltStore, which sign it with
+Every push that touches `ios/` builds an unsigned `Rotato.ipa` in GitHub Actions
+([iOS build](../.github/workflows/ios.yml): Actions → iOS build → the run's artifacts). Pushing a
+tag like `ios-v1.1.0` also publishes it as a release (Android releases use plain `v*` tags). Install it with [Sideloadly](https://sideloadly.io) or AltStore, which sign it with
 your Apple ID. Free Apple IDs need a re-sign every 7 days.
 
 ## Build locally
@@ -27,7 +29,7 @@ your Apple ID. Free Apple IDs need a re-sign every 7 days.
 Current Xcode needs an Apple silicon Mac.
 
 1. Install Xcode 26 from the App Store (it needs about 20 GB including the iOS platform).
-2. `brew install xcodegen`, then in this folder run `xcodegen`.
+2. `brew install xcodegen`, then in this `ios/` folder run `xcodegen`.
 3. Open `Rotato.xcodeproj`. For both the **Rotato** and **RotatoWidget** targets, under
    *Signing & Capabilities* pick your team.
 4. Plug in your iPhone, choose it as the run destination and press Run. On the phone, allow
@@ -73,7 +75,11 @@ swift run RotatoChecks             # offline checks
 swift run RotatoChecks --network   # also fetches from the live sources
 ```
 
-## Not ported yet
+## Moving from Android
 
-Taste screen (tag tiers can already be set from a tag's menu), MyAnimeList and the anime
-collection builder, schedules, interest profiles, sharing a collection as a file.
+On Android, Settings → About & Data → Export backup, and get the JSON file onto the iPhone (Files,
+AirDrop, iCloud Drive). In Rotato for iPhone, Settings → About & Data → Restore. Sources (with API
+keys), installed plugins, collections and their wallpapers come across; images in rotation
+collections download again on the iPhone. Device photos stay on the phone they came from.
+
+See [PARITY.md](PARITY.md) for what's ported and what isn't.

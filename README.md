@@ -4,7 +4,7 @@ Discover, collect and rotate wallpapers on Android, with extra polish for foldab
 
 **[Download the latest APK](https://github.com/Alvis1337/rotato/releases/latest)** ·
 [Website](https://alvis1337.github.io/rotato/) ·
-[iPhone version](https://github.com/Alvis1337/rotato-ios)
+[iPhone version](ios/)
 
 ## What it does
 
@@ -27,8 +27,8 @@ Wallhaven, Reddit and Zerochan families). The built-in ones live in
 [`plugin-store/index.json`](plugin-store/index.json). The app can also install a manifest from
 any URL or add your own store index.
 
-The iPhone app uses the same store index and manifests from this repo, so keep their paths
-stable.
+The iPhone app in [`ios/`](ios/) uses the same store index and bundles copies of these manifests
+(its CI fails if the copies drift), so keep their paths stable.
 
 ## Wear OS watch
 

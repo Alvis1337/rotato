@@ -96,7 +96,8 @@ jobs:
           After installing, set up rotation in Settings → Shortcuts Setup. Backups from the Android app
           restore in Settings → About & Data.
           NOTES
-          gh release create "$TAG" "build/Rotato-$TAG.ipa" --title "Rotato for iPhone $TAG" --notes-file build/notes.md
+          # --latest=false: "latest" stays the Android APK, which the README links to.
+          gh release create "$TAG" "build/Rotato-$TAG.ipa" --title "Rotato for iPhone $TAG" --notes-file build/notes.md --latest=false
 
       - name: Upload build log
         if: always()
