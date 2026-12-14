@@ -200,6 +200,25 @@ check(fromAndroid.read(DataFiles.plugins).first?.protocol == .BING, "Android bac
 check(fromAndroid.read(DataFiles.entries).count == 1 && fromAndroid.read(DataFiles.collections).count == 1, "Android collections and wallpapers restore")
 db.update(DataFiles.state) { $0.sfwTagTiers = [:]; $0.nsfwTagTiers = [:]; $0.interestProfiles = [] }
 
+print("Schedules")
+var cal = Calendar(identifier: .gregorian)
+cal.timeZone = TimeZone(identifier: "UTC")!
+// 2026-12-14 is a Monday (weekday 2).
+let monday10 = cal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 10))!
+let morning = ScheduleEntry(id: "m", days: [2, 3, 4, 5, 6], startHour: 9, listIds: ["work"])
+let evening = ScheduleEntry(id: "e", days: Set(1...7), startHour: 18, listIds: ["home"])
+check(Schedules.active([morning, evening], now: monday10, calendar: cal)?.id == "m", "weekday morning schedule in charge")
+let monday7 = cal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 7))!
+check(Schedules.active([morning, evening], now: monday7, calendar: cal)?.id == "e", "before 9 the evening one from Sunday still runs")
+let xmas = ScheduleEntry(id: "x", days: Set(1...7), startHour: 0, listIds: ["xmas"], dateRange: DateRange(startMonth: 12, startDay: 1, endMonth: 12, endDay: 26))
+check(Schedules.active([morning, evening, xmas], now: monday10, calendar: cal)?.id == "x", "seasonal schedule wins in its dates")
+let june = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 10))!
+check(Schedules.active([morning, evening, xmas], now: june, calendar: cal)?.id == "m", "seasonal sits out of season")
+check(DateRange(startMonth: 12, startDay: 20, endMonth: 1, endDay: 5).contains(cal.date(from: DateComponents(year: 2027, month: 1, day: 2))!, calendar: cal), "range wraps the new year")
+
+print("Daily Pick")
+check(DailyPick.today(cal.date(from: DateComponents(year: 2026, month: 3, day: 4, hour: 12))!).count == 10, "date key")
+
 print("Videos only")
 let vf = DiscoverFilters(minResolution: .UHD, videoOnly: true)
 check(vf.matches(width: 640, height: 360, isVideo: true) && !vf.matches(width: 3840, height: 2160), "videos only, and size filters skip video")

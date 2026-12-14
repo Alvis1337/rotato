@@ -102,7 +102,10 @@ public struct RotationPool: Sendable {
         let settings = db.read(DataFiles.settings)
         let repo = CollectionsRepository(db: db)
         let stealth = settings.stealthCollectionId.isEmpty ? [] : repo.entries(in: settings.stealthCollectionId)
-        let missing = (repo.rotationEntries() + stealth)
+        // Collections a schedule switches to are downloaded ahead of time too.
+        let scheduledIds = Schedules.scheduledListIds(db: db)
+        let scheduled = scheduledIds.isEmpty ? [] : repo.entries.filter { scheduledIds.contains($0.listId) }
+        let missing = (repo.rotationEntries() + stealth + scheduled)
             .filter { !$0.fullUrl.isBlank && !$0.isVideo && file(for: $0.source, sourceId: $0.sourceId, in: existing) == nil }
         var seen = Set<String>()
         let todo = missing.filter { seen.insert($0.poolKey).inserted }.prefix(limit)

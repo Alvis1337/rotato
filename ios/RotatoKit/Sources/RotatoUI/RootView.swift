@@ -7,6 +7,7 @@ public struct RotatoRootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: RootTab
+    @State private var showDailyPick = false
 
     public init(initialTab: RootTab = .discover) {
         _tab = State(initialValue: initialTab)
@@ -47,6 +48,14 @@ public struct RotatoRootView: View {
         .onOpenURL { model.handle($0) }
         // Any tab can hand Discover a search (a tapped tag); Discover runs it when it appears.
         .onChange(of: DiscoverSearchRequest.shared.serial) { _, _ in tab = .discover }
+        // The Daily Pick widget and notification open today's pick.
+        .onChange(of: model.dailyPickRequested) { _, _ in showDailyPick = true }
+        .sheet(isPresented: $showDailyPick) {
+            NavigationStack {
+                DailyPickSettingsView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showDailyPick = false } } }
+            }
+        }
     }
 }
 

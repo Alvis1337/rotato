@@ -26,6 +26,8 @@ public final class AppModel {
     public private(set) var sources: [SourceConfig] = []
     public private(set) var plugins: [PluginManifest] = []
     public private(set) var poolFiles: [URL] = []
+    public private(set) var dailyPick = DailyPickState()
+    public private(set) var isRefreshingDailyPick = false
 
     /// Locked collections unlocked with Face ID for this session.
     public var lockedUnlocked = false
@@ -71,6 +73,7 @@ public final class AppModel {
         sources = db.read(DataFiles.sources)
         plugins = db.read(DataFiles.plugins)
         poolFiles = pool.files()
+        dailyPick = db.read(DataFiles.dailyPick)
     }
 
     public func showToast(_ message: String) { toast = message }
@@ -298,6 +301,7 @@ public final class AppModel {
         case "next": runShortcut()
         case "previous":
             if engine.queuePrevious(for: .home) != nil { runShortcut() } else { showToast("No earlier wallpaper yet") }
+        case "dailypick": dailyPickRequested += 1
         case "shortcut-done": showToast("Wallpaper set")
         case "shortcut-error": showToast("Shortcut \"\(settings.shortcutName)\" didn't run. Check Settings → Shortcuts setup.")
         default: break
@@ -349,6 +353,45 @@ public final class AppModel {
 
     public func deleteProfile(_ id: String) {
         updateState { $0.interestProfiles.removeAll { $0.id == id } }
+    }
+
+    // MARK: Daily Pick
+
+    public func updateDailyPick(_ change: (inout DailyPickState) -> Void) {
+        db.update(DataFiles.dailyPick, change)
+        dailyPick = db.read(DataFiles.dailyPick)
+    }
+
+    /// Finds today's pick if it's due (or right away with `force`), then tells the widget and,
+    /// when the notification is on, posts it.
+    public func refreshDailyPick(force: Bool = false) async {
+        guard !isRefreshingDailyPick, force || DailyPick.isDue(db: db) else { return }
+        isRefreshingDailyPick = true
+        defer { isRefreshingDailyPick = false }
+        let db = self.db
+        let pick = await Task.detached { await DailyPick.refresh(db: db) }.value
+        dailyPick = db.read(DataFiles.dailyPick)
+        onDailyPickChanged?()
+        if let pick, dailyPick.enabled { await DailyPickNotifier.post(pick) }
+        if force && pick == nil { showToast(dailyPick.error ?? "No new pick found") }
+    }
+
+    /// Bumped when the widget or notification asks to show today's pick.
+    public private(set) var dailyPickRequested = 0
+
+    /// Set by the app shell: reloads widgets and schedules the next background refresh.
+    public var onDailyPickChanged: (() -> Void)?
+
+    public func saveDailyPick() {
+        guard let wp = dailyPick.pick else { return }
+        quickSave(wp)
+        updateDailyPick { $0.saved = true }
+    }
+
+    public func setDailyPick() async {
+        guard let wp = dailyPick.pick else { return }
+        await setNow(wp)
+        updateDailyPick { $0.applied = true }
     }
 
     // MARK: First run

@@ -31,6 +31,9 @@ public struct SettingsScreen: View {
                     NavigationLink { ContentSettingsView() } label: {
                         row("Content & Privacy", "Content filter, stealth collection", "shield", .red)
                     }
+                    NavigationLink { DailyPickSettingsView() } label: {
+                        row("Daily Pick", "One fresh find a day, widget and notification", "sun.max", .yellow)
+                    }
                     NavigationLink { TasteScreen() } label: {
                         row("Taste", "Tag tiers, Never tags, profiles", "heart.text.square", .pink)
                     }
@@ -78,6 +81,13 @@ struct RotationSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink { ScheduleScreen() } label: {
+                    LabeledContent("Schedules", value: "\(model.db.read(DataFiles.schedules).filter(\.enabled).count) on")
+                }
+            } footer: {
+                Text("Switch which collections rotate on days and times, or for a season.")
+            }
             Section {
                 Picker("Order", selection: settingBinding(model, \.shuffleMode)) {
                     Text("Shuffle").tag(true)

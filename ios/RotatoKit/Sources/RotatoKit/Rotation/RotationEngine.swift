@@ -114,6 +114,15 @@ public struct RotationEngine: Sendable {
                 .filter { !state.nsfwFileNames.contains($0.lastPathComponent) }
             if !stealth.isEmpty { return stealth }
         }
+        // A schedule in charge picks the collections; with nothing downloaded for them yet the
+        // usual rotation carries on.
+        if let scheduled = Schedules.activeListIds(db: db, now: Date(timeIntervalSince1970: Double(nowMs) / 1000)) {
+            let fromSchedule = entries.filter { scheduled.contains($0.listId) && !$0.isVideo }
+                .compactMap { pool.file(for: $0.source, sourceId: $0.sourceId, in: files) }
+            if !fromSchedule.isEmpty {
+                return applyExclusions(fromSchedule, screen: screen, settings: settings, state: state, lists: lists, entries: entries, files: files)
+            }
+        }
         let rotationLists = lists.filter(\.useAsRotation)
         // Per-collection intervals: lists on cooldown sit out, unless every list is on cooldown.
         let ready = rotationLists.filter { l in
@@ -136,6 +145,14 @@ public struct RotationEngine: Sendable {
             if !rest.isEmpty { base = rest }
         }
 
+        return applyExclusions(base, screen: screen, settings: settings, state: state, lists: lists, entries: entries, files: files)
+    }
+
+    /// The content filter and NSFW-home-only rules over a candidate list.
+    func applyExclusions(
+        _ base: [URL], screen: WallpaperScreen, settings: RotatoSettings, state: RotatoState,
+        lists: [WallpaperCollection], entries: [CollectionEntry], files: [URL]
+    ) -> [URL] {
         var excluded = Set<String>()
         // Content filter: NSFW images and anything only in a locked collection sit out.
         if settings.nsfwHidden {

@@ -115,10 +115,84 @@ struct StealthValue: ControlValueProvider {
     }
 }
 
+// MARK: - Daily Pick
+
+struct DailyPickEntry: TimelineEntry {
+    let date: Date
+    let image: CGImage?
+    let caption: String
+}
+
+struct DailyPickProvider: TimelineProvider {
+    func placeholder(in context: Context) -> DailyPickEntry { DailyPickEntry(date: Date(), image: nil, caption: "Today's pick") }
+
+    func getSnapshot(in context: Context, completion: @escaping (DailyPickEntry) -> Void) { completion(load()) }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<DailyPickEntry>) -> Void) {
+        // The app reloads this widget when a new pick lands; check again around the next one.
+        completion(Timeline(entries: [load()], policy: .after(DailyPick.nextDueDate())))
+    }
+
+    private func load() -> DailyPickEntry {
+        let st = RotatoDatabase.shared.read(DataFiles.dailyPick)
+        let caption = st.pick.map { p in
+            p.tags.prefix(2).map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
+        } ?? ""
+        return DailyPickEntry(
+            date: Date(),
+            image: st.pick == nil ? nil : ImageLoader.thumbnail(DailyPick.previewFile, maxPixel: 700),
+            caption: caption.isEmpty ? "Today's pick" : caption
+        )
+    }
+}
+
+/// Today's pick from Daily Pick. Tap to open it in Rotato with Save and Set.
+struct DailyPickView: View {
+    let entry: DailyPickEntry
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Spacer()
+            Label(entry.caption, systemImage: "sun.max.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(.black.opacity(0.4), in: Capsule())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .widgetURL(URL(string: "rotato://dailypick"))
+        .containerBackground(for: .widget) {
+            if let image = entry.image {
+                Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill)
+            } else {
+                ZStack {
+                    LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "sun.max").font(.largeTitle).foregroundStyle(.white.opacity(0.8))
+                }
+            }
+        }
+    }
+}
+
+struct DailyPickWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "DailyPick", provider: DailyPickProvider()) { entry in
+            DailyPickView(entry: entry)
+        }
+        .configurationDisplayName("Daily Pick")
+        .description("One fresh wallpaper a day from your sources.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .contentMarginsDisabled()
+    }
+}
+
 @main
 struct RotatoWidgets: WidgetBundle {
     var body: some Widget {
         CurrentWallpaperWidget()
+        DailyPickWidget()
         if #available(iOS 18.0, *) { StealthControl() }
     }
 }

@@ -53,6 +53,9 @@ targets:
           - CFBundleURLName: com.chrisalvis.rotato
             CFBundleURLSchemes: [rotato]
         LSApplicationQueriesSchemes: [shortcuts]
+        # Daily Pick: a background refresh finds the day's wallpaper for the widget and notification.
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.chrisalvis.rotato.dailypick]
         NSPhotoLibraryAddUsageDescription: Rotato saves wallpapers you choose to your photo library.
         NSFaceIDUsageDescription: Rotato uses Face ID to unlock your locked collections.
         ITSAppUsesNonExemptEncryption: false

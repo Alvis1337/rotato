@@ -1,7 +1,9 @@
 import AppIntents
+import BackgroundTasks
 import RotatoKit
 import RotatoUI
 import SwiftUI
+import UserNotifications
 import WidgetKit
 
 @main
@@ -10,6 +12,8 @@ struct RotatoApp: App {
 
     init() {
         AppModel.shared.observeExternalChanges()
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+        AppModel.shared.onDailyPickChanged = { DailyPickScheduler.schedule() }
     }
 
     var body: some Scene {
@@ -17,6 +21,38 @@ struct RotatoApp: App {
             AppShell()
                 .environment(model)
         }
+        // Daily Pick: find the day's wallpaper in the background, then schedule tomorrow's.
+        .backgroundTask(.appRefresh(DailyPickScheduler.taskId)) {
+            await AppModel.shared.refreshDailyPick()
+            DailyPickScheduler.schedule()
+        }
+    }
+}
+
+enum DailyPickScheduler {
+    static let taskId = "com.chrisalvis.rotato.dailypick"
+
+    /// Asks iOS for a refresh around the next due time. iOS picks the actual moment.
+    static func schedule() {
+        let request = BGAppRefreshTaskRequest(identifier: taskId)
+        request.earliestBeginDate = DailyPick.nextDueDate()
+        try? BGTaskScheduler.shared.submit(request)
+        WidgetCenter.shared.reloadTimelines(ofKind: "DailyPick")
+    }
+}
+
+/// Opens Rotato's Daily Pick when its notification is tapped.
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationDelegate()
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if let s = response.notification.request.content.userInfo["url"] as? String, let url = URL(string: s) {
+            await MainActor.run { AppModel.shared.handle(url) }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
     }
 }
 
@@ -35,7 +71,11 @@ private struct AppShell: View {
                 model.recordScreen(width: Int(min(px.width, px.height)), height: Int(max(px.width, px.height)))
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { WidgetCenter.shared.reloadAllTimelines() }
+                if phase == .background {
+                    WidgetCenter.shared.reloadAllTimelines()
+                    DailyPickScheduler.schedule()
+                }
+                if phase == .active { Task { await model.refreshDailyPick() } }
             }
     }
 }
