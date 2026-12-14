@@ -45,7 +45,8 @@ let mq = MoebooruEngine().buildTagQuery("", nsfw: false, filters: DiscoverFilter
 check(mq == "rating:s order:random", "moebooru default: \(mq)")
 
 print("Bundled plugins")
-check(PluginCatalog.bundled.count == 9, "9 bundled manifests (\(PluginCatalog.bundled.count))")
+check(PluginCatalog.bundled.count == 13, "13 bundled manifests (\(PluginCatalog.bundled.count))")
+check(Set(PluginCatalog.bundled.map(\.id)) == PluginCatalog.bundledIds, "bundled ids match the manifests")
 let gelbooru = PluginCatalog.bundled.first { $0.id == "GELBOORU" }
 check(gelbooru?.maxTagCount == 2, "gelbooru max tags 2")
 check(gelbooru?.requiresCredentials == true, "gelbooru needs credentials")
@@ -142,6 +143,66 @@ check(ImageLoader.pixelSize(rendered) == CGSize(width: 300, height: 650), "rende
 s.wallpaperFit = .FIT
 let fitted = try WallpaperRenderer.render(dark, for: .lock, settings: s)
 check(ImageLoader.pixelSize(fitted) == CGSize(width: 300, height: 650), "fit render size")
+
+print("Never tags")
+check(excludeTokens(["a", "b c", "rating:s", "a", "x"], queryTokens: ["x"], budget: 5) == ["-a"], "excludes skip operators, spaces, repeats and searched tags")
+let exF = DiscoverFilters(serverExcludeTags: ["gore", "spiders", "hatsune_miku"])
+let gx = GelbooruEngine().buildTagQuery("cat", nsfw: false, extras: ["ratingTag": "general"], filters: exF, maxTagCount: 2)
+check(gx == "cat -gore rating:general", "gelbooru excludes fit its tag limit: \(gx)")
+let mx = MoebooruEngine().buildTagQuery("a b", nsfw: false, filters: exF)
+check(mx == "a b -gore -spiders rating:s order:random", "moebooru excludes fit 6 tags: \(mx)")
+check(WallhavenEngine().excludes("", exF) == ["-gore", "-spiders"], "wallhaven excludes one-word tags only")
+if let kona = PluginCatalog.bundled.first(where: { $0.id == "KONACHAN" }) {
+    check(kona.translateQuery("scenery 1girl -solo") == "landscape", "konachan tag aliases: \(kona.translateQuery("scenery 1girl -solo"))")
+    check(PluginExecutor.translateExcludes(kona, ["scenery", "solo", "gore"]) == ["landscape", "gore"], "excludes use site spellings")
+}
+db.update(DataFiles.state) { $0.sfwTagTiers = [:]; $0.nsfwTagTiers = ["gore": .NEVER] }
+db.update(DataFiles.settings) { $0.nsfwMode = false; $0.strictNeverSources = true }
+var blocklist = ContentBlocklist.load(db: db, nsfw: false)
+check(blocklist.tags.contains("gore"), "Never in the NSFW tier applies with NSFW off")
+let blockedPost = Wallpaper(id: "9", source: "x", thumbUrl: "https://cdn.example/t9.jpg", sampleUrl: "https://cdn.example/s9.jpg",
+                            fullUrl: "https://cdn.example/f9.jpg", resolution: "", pageUrl: "", tags: ["Gore"])
+check(blocklist.blocks(blockedPost), "post with a Never tag is blocked")
+check(BlockedImageGate.shared.refuses(blockedPost.sampleUrl), "gate refuses the blocked post's images")
+let refused = await HTTP.data(blockedPost.fullUrl)
+check(refused == nil, "the app's URLSession never fetches a blocked image")
+check(blocklist.skipsUntaggedSources, "strict mode on while a tag is Never")
+if let wh = PluginCatalog.bundled.first(where: { $0.id == "WALLHAVEN" }), let sb = PluginCatalog.bundled.first(where: { $0.id == "SAFEBOORU" }) {
+    check(!blocklist.allowsSource(wh) && blocklist.allowsSource(sb), "strict mode skips untagged sources only")
+}
+_ = repo.add(blockedPost, to: fav.id)
+_ = ContentBlocklist.load(db: db, nsfw: false)
+check(!BlockedImageGate.shared.refuses(blockedPost.fullUrl), "saved images load whatever their tags")
+check(savedWithNeverTagNotice("gore", db: db)?.hasPrefix("1 saved image") == true, "heads-up counts saved images with the tag")
+repo.remove(blockedPost, from: fav.id)
+db.update(DataFiles.state) { $0.nsfwTagTiers = [:] }
+blocklist = ContentBlocklist.load(db: db, nsfw: false)
+check(!BlockedImageGate.shared.refuses(blockedPost.thumbUrl), "taking a tag off Never lets its images load")
+check(!blocklist.skipsUntaggedSources, "strict mode idle with nothing blocked")
+
+print("Backups")
+db.update(DataFiles.state) {
+    $0.sfwTagTiers = ["blue_sky": .LOVE]; $0.nsfwTagTiers = ["gore": .NEVER]
+    $0.interestProfiles = [InterestProfile(name: "Calm", includeTags: ["scenery"], excludeTags: ["crowd"], isActive: true)]
+}
+let backupFile = try BackupService.export(db: db)
+let restoredDb = RotatoDatabase(directory: tmp.appendingPathComponent("Restored"))
+let summary = try BackupService.restore(from: backupFile, db: restoredDb)
+let rs = restoredDb.read(DataFiles.state)
+check(rs.nsfwTagTiers["gore"] == .NEVER && rs.sfwTagTiers["blue_sky"] == .LOVE, "tag tiers survive a backup: \(summary)")
+check(rs.interestProfiles.first?.name == "Calm", "profiles survive a backup")
+let androidBackup = #"{"version":4,"sources":[{"pluginId":"BING","enabled":true}],"preferences":{"nsfwMode":false},"collections":[{"id":"c1","name":"Phone","useAsRotation":true}],"collectionWallpapers":[{"listId":"c1","sourceId":"5","source":"bing","thumbUrl":"t","fullUrl":"https://x/5.jpg"}],"installedPlugins":[{"id":"BING","name":"Bing Daily","protocol":"BING","defaultBaseUrl":"https://www.bing.com"}],"mal":{"username":""}}"#
+let androidFile = tmp.appendingPathComponent("android.json")
+try Data(androidBackup.utf8).write(to: androidFile)
+let fromAndroid = RotatoDatabase(directory: tmp.appendingPathComponent("FromAndroid"))
+_ = try BackupService.restore(from: androidFile, db: fromAndroid)
+check(fromAndroid.read(DataFiles.plugins).first?.protocol == .BING, "Android backup with a photo source restores its plugin")
+check(fromAndroid.read(DataFiles.entries).count == 1 && fromAndroid.read(DataFiles.collections).count == 1, "Android collections and wallpapers restore")
+db.update(DataFiles.state) { $0.sfwTagTiers = [:]; $0.nsfwTagTiers = [:]; $0.interestProfiles = [] }
+
+print("Videos only")
+let vf = DiscoverFilters(minResolution: .UHD, videoOnly: true)
+check(vf.matches(width: 640, height: 360, isVideo: true) && !vf.matches(width: 3840, height: 2160), "videos only, and size filters skip video")
 
 print("Discover ordering")
 let feedForOrder = DiscoverFeed(db: db)

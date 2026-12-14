@@ -48,16 +48,16 @@ public struct ContentBlocklist: Sendable {
 /// the blocklist loads on every Discover page.
 enum SavedImageUrls {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var cache: (stamp: Date?, urls: Set<String>)?
+    nonisolated(unsafe) private static var cache: (stamp: String, urls: Set<String>)?
 
     static func current(db: RotatoDatabase) -> Set<String> {
-        let stamp = (try? FileManager.default.attributesOfItem(
-            atPath: db.directory.appendingPathComponent(DataFiles.entries.name).path
-        ))?[.modificationDate] as? Date
+        let path = db.directory.appendingPathComponent(DataFiles.entries.name).path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let stamp = attrs.map { "\(path)|\(($0[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)|\(($0[.size] as? NSNumber)?.intValue ?? 0)" }
         lock.lock(); defer { lock.unlock() }
-        if let cache, cache.stamp == stamp, stamp != nil { return cache.urls }
+        if let cache, let stamp, cache.stamp == stamp { return cache.urls }
         let urls = Set(db.read(DataFiles.entries).flatMap { [$0.thumbUrl, $0.sampleUrl, $0.fullUrl] }.filter { !$0.isBlank })
-        cache = (stamp, urls)
+        cache = (stamp ?? "", urls)
         return urls
     }
 }
