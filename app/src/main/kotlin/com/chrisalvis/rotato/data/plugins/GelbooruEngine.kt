@@ -50,7 +50,7 @@ object GelbooruEngine : PluginEngine() {
         val base = baseUrl(manifest, source)
         val apiBase = "$base/index.php?page=dapi&s=post&q=index&json=1"
         val extras = manifest.extras
-        val tagQuery = buildTagQuery(query, nsfw, extras, filters)
+        val tagQuery = buildTagQuery(query, nsfw, extras, filters, manifest.maxTagCount)
         val authSuffix = buildAuthSuffix(source)
         val url = "$apiBase&limit=$limit&tags=${tagQuery.urlEncode()}$authSuffix"
 
@@ -75,7 +75,7 @@ object GelbooruEngine : PluginEngine() {
         val base = baseUrl(manifest, source)
         val apiBase = "$base/index.php?page=dapi&s=post&q=index&json=1"
         val extras = manifest.extras
-        val tagQuery = buildTagQuery(query, nsfw, extras, filters)
+        val tagQuery = buildTagQuery(query, nsfw, extras, filters, manifest.maxTagCount)
         val authSuffix = buildAuthSuffix(source)
         // Gelbooru-style sites return at most 100 per page; asking for 200 made the random page
         // maths skip the second half of the results.
@@ -94,7 +94,14 @@ object GelbooruEngine : PluginEngine() {
         }
     }
 
-    private fun buildTagQuery(query: String, nsfw: Boolean, extras: Map<String, String>, filters: BrainrotFilters = BrainrotFilters()): String {
+    /**
+     * Most blocked tags sent as `-tag` excludes on sites with no tag limit of their own (Rule34,
+     * Safebooru), so a long blocklist doesn't make every search slow. Sites with a limit
+     * (Gelbooru's maxTagCount) get whatever room the searched tags leave.
+     */
+    private const val MAX_SERVER_EXCLUDES = 6
+
+    private fun buildTagQuery(query: String, nsfw: Boolean, extras: Map<String, String>, filters: BrainrotFilters = BrainrotFilters(), maxTagCount: Int = Int.MAX_VALUE): String {
         val normalized = normalizeUserQuery(query)
         val tokens = if (normalized.isNotBlank()) normalized.split(' ').filter { it.isNotBlank() } else emptyList()
         val ratingTag = extras["ratingTag"] ?: "general"
@@ -110,6 +117,9 @@ object GelbooruEngine : PluginEngine() {
                 }
                 append(' ')
             }
+            val room = if (maxTagCount == Int.MAX_VALUE) MAX_SERVER_EXCLUDES
+                       else (maxTagCount - tokens.size).coerceAtMost(MAX_SERVER_EXCLUDES)
+            excludeTokens(filters.serverExcludeTags, tokens, room).forEach { append(it).append(' ') }
             append(safeTag)
         }.trim()
     }

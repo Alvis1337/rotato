@@ -38,9 +38,10 @@ object PluginExecutor {
         val q = manifest.translateQuery(query)
         // Every searched tag was one this site doesn't have: nothing to show, not everything.
         if (q.isBlank() && query.isNotBlank()) return null
-        engine.fetch(manifest, source, q, exclude, nsfw, filters)?.let { return it }
+        val f = translateExcludes(manifest, filters)
+        engine.fetch(manifest, source, q, exclude, nsfw, f)?.let { return it }
         val resolved = resolveQuery(engine, manifest, source, q) ?: return null
-        return engine.fetch(manifest, source, resolved, exclude, nsfw, filters)
+        return engine.fetch(manifest, source, resolved, exclude, nsfw, f)
     }
 
     suspend fun fetchPage(
@@ -55,10 +56,20 @@ object PluginExecutor {
         val engine = engineFor(manifest) ?: return emptyList()
         val q = manifest.translateQuery(query)
         if (q.isBlank() && query.isNotBlank()) return emptyList()
-        val page = engine.fetchPage(manifest, source, q, exclude, nsfw, filters, limit)
+        val f = translateExcludes(manifest, filters)
+        val page = engine.fetchPage(manifest, source, q, exclude, nsfw, f, limit)
         if (page.isNotEmpty()) return page
         val resolved = resolveQuery(engine, manifest, source, q) ?: return page
-        return engine.fetchPage(manifest, source, resolved, exclude, nsfw, filters, limit)
+        return engine.fetchPage(manifest, source, resolved, exclude, nsfw, f, limit)
+    }
+
+    /** Blocked tags in this site's spelling; ones the site doesn't have are left to the phone. */
+    private fun translateExcludes(manifest: PluginManifest, filters: BrainrotFilters): BrainrotFilters {
+        if (filters.serverExcludeTags.isEmpty() || manifest.tagAliases.isEmpty()) return filters
+        return filters.copy(serverExcludeTags = filters.serverExcludeTags.mapNotNull { tag ->
+            val alias = manifest.tagAliases[tag.lowercase()] ?: return@mapNotNull tag
+            alias.ifBlank { null }
+        })
     }
 
     /** Site tag chosen for a searched word, per site; "" when the site had nothing better. */

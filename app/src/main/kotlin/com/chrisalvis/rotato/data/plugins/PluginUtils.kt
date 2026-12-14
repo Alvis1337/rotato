@@ -71,6 +71,23 @@ internal fun normalizeUserQuery(q: String): String =
         .filter { it.isNotBlank() && it != "-" && it != "~" }
         .joinToString(" ")
 
+/**
+ * Up to [budget] of [tags] as `-tag` excludes, for sites that cap how many tags one search may
+ * hold. Tags the search itself names are skipped (excluding a searched tag would empty it), as
+ * are metatags and wildcards.
+ */
+internal fun excludeTokens(tags: List<String>, queryTokens: List<String>, budget: Int): List<String> {
+    if (budget <= 0 || tags.isEmpty()) return emptyList()
+    val named = queryTokens.mapTo(HashSet()) { it.trimStart('-', '~') }
+    return tags.asSequence()
+        .map { it.trim().lowercase() }
+        .filter { t -> t.isNotEmpty() && t[0] != '-' && t !in named && t.none { it.isWhitespace() || it == ':' || it == '*' || it == '~' } }
+        .distinct()
+        .take(budget)
+        .map { "-$it" }
+        .toList()
+}
+
 /** Status code and body, or null when the site couldn't be reached at all. */
 internal fun getResponse(url: String, vararg headers: Pair<String, String>): Pair<Int, String>? = try {
     val req = Request.Builder().url(url)

@@ -50,6 +50,13 @@ data class BrainrotFilters(
     val matchAny: Boolean = false,
     /** Discover's "Videos only": everything that isn't a video is left out. */
     val videoOnly: Boolean = false,
+    /**
+     * Set at fetch time, never saved: blocked tags (blacklist, "Never" tiers) in the order to try
+     * sending them to the site as `-tag` excludes. Sites that take excludes send as many as their
+     * tag limit leaves room for; the rest are still filtered out on the phone. Without this a long
+     * Never list meant pages came back mostly blocked and Discover ran dry.
+     */
+    val serverExcludeTags: List<String> = emptyList(),
 ) {
     /**
      * Smallest image that still looks sharp on the wallpaper canvas ("My Phone" resolution):

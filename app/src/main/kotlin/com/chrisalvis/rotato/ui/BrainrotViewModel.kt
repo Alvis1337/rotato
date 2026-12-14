@@ -372,6 +372,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
      * queries between calls creates cache misses and causes the 5-second stall on every scroll.
      */
     private var currentDiscoverRequests: List<DiscoverRequest>? = null
+    /** Blocked tags and the order they're offered to sites as excludes, reshuffled when the blocklist changes. */
+    private var serverExcludeOrder: Pair<Set<String>, List<String>> = emptySet<String>() to emptyList()
 
     private val _downloadingIds = MutableStateFlow<Set<String>>(emptySet())
     val downloadingIds: StateFlow<Set<String>> = _downloadingIds.asStateFlow()
@@ -543,6 +545,10 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             // "Align with interests" is on; active profiles' excludes are added on top.
             val baseBlocklist = ContentBlocklist.load(ctx, nsfw)
             val blocklist = ContentBlocklist(baseBlocklist.tags + profileExcludes, baseBlocklist.urls)
+            // Sites only take a few excludes, so which blocked tags they get is picked at random
+            // and kept while the blocklist stays the same; anything not sent is filtered below.
+            if (serverExcludeOrder.first != blocklist.tags) serverExcludeOrder = blocklist.tags to blocklist.tags.shuffled()
+            val fetchFilters = filters.copy(serverExcludeTags = serverExcludeOrder.second)
             val explicitQuery = _searchQuery.value
             val batchSize = prefs.discoverBatchSize.first()
             val target = if (isInitial) batchSize * 2 else batchSize
@@ -577,7 +583,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     val ck = cacheKey(source, q)
                     if (pageCache[ck]?.isNotEmpty() == true) return@mapNotNull null
                     async(Dispatchers.IO) {
-                        val page = fetchPageForSource(source, q, excludes, request.effectiveNsfw, filters, fetchLimit)
+                        val page = fetchPageForSource(source, q, excludes, request.effectiveNsfw, fetchFilters, fetchLimit)
                         Log.d("DiscoverFetch", "${source.pluginId} q=$q → ${page.size} items after filter (r${round+1})")
                         if (page.isNotEmpty() && generation == feedGeneration) pageCache[ck] = ArrayDeque(page.shuffled())
                         if (generation == feedGeneration) {

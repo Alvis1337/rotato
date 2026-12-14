@@ -187,7 +187,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         val manifests = pluginRepo.installedManifests.first()
         val globalNsfw = prefs.nsfwMode.first()
         val blocklist = com.chrisalvis.rotato.data.ContentBlocklist.load(app, globalNsfw)
-        val filters = BrainrotFilters(matchAny = matchAny)
+        val filters = BrainrotFilters(matchAny = matchAny, serverExcludeTags = blocklist.tags.shuffled())
         val sources = localSources.sources.first().filter { it.enabled }.mapNotNull { src ->
             val manifest = manifests.find { it.id.equals(src.pluginId, ignoreCase = true) } ?: return@mapNotNull null
             val nsfw = globalNsfw && src.nsfwEnabled != false
@@ -774,6 +774,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         Log.d("BrowseViewModel", "fillCollectionFromSources: tags=\"$tags\" count=$count candidates=${candidates.size} nsfwOverride=$nsfwOverride globalNsfw=$globalNsfw")
         // Fill respects the same blacklist, "Never" tags and blocked images as Discover.
         val blocklist = com.chrisalvis.rotato.data.ContentBlocklist.load(app, globalNsfw)
+        val fetchFilters = filters.copy(serverExcludeTags = blocklist.tags.shuffled())
         var added = 0
         val shuffledCandidates = candidates.shuffled()
         var round = 0
@@ -787,7 +788,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 val effectiveNsfw = globalNsfw && src.nsfwEnabled != false && nsfwOverride != false
                 Log.d("BrowseViewModel", "fillCollectionFromSources: round=$round src=${src.pluginId} effectiveNsfw=$effectiveNsfw remaining=$remaining")
                 val wallpapers = try {
-                    PluginExecutor.fetchPage(manifest, src, tags.trim(), emptyList(), effectiveNsfw, filters, remaining + 5)
+                    PluginExecutor.fetchPage(manifest, src, tags.trim(), emptyList(), effectiveNsfw, fetchFilters, remaining + 5)
                 } catch (e: Exception) {
                     Log.e("BrowseViewModel", "fetchFill error for ${src.pluginId}", e)
                     emptyList()

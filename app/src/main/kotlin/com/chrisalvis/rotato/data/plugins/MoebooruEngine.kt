@@ -20,7 +20,7 @@ object MoebooruEngine : PluginEngine() {
     ): BrainrotWallpaper? = onIO {
         if (!canServe(manifest, nsfw, source)) return@onIO null
         val base = baseUrl(manifest, source)
-        val tagQuery = buildTagQuery(query, nsfw, filters)
+        val tagQuery = buildTagQuery(query, nsfw, filters, manifest)
         val arr = getJsonArray("$base/post.json?tags=${tagQuery.urlEncode()}&limit=20") ?: return@onIO null
         val post = run {
             for (i in (0 until arr.length()).shuffled()) {
@@ -46,7 +46,7 @@ object MoebooruEngine : PluginEngine() {
     ): List<BrainrotWallpaper> = onIO {
         if (!canServe(manifest, nsfw, source)) return@onIO emptyList()
         val base = baseUrl(manifest, source)
-        val tagQuery = buildTagQuery(query, nsfw, filters)
+        val tagQuery = buildTagQuery(query, nsfw, filters, manifest)
         val arr = getJsonArray("$base/post.json?tags=${tagQuery.urlEncode()}&limit=${limit.coerceAtMost(100)}") ?: return@onIO emptyList()
         (0 until arr.length()).mapNotNull { i ->
             val obj = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -77,7 +77,14 @@ object MoebooruEngine : PluginEngine() {
             ?.let { PostLookup.Found(it) } ?: PostLookup.Unknown
     }
 
-    private fun buildTagQuery(query: String, nsfw: Boolean, filters: BrainrotFilters = BrainrotFilters()): String = buildString {
+    /**
+     * Moebooru refuses a search of more than 6 tags, rating and order included ("You can only
+     * search up to 6 tags at once"), which leaves 4 for searched tags and excludes. A manifest's
+     * maxTagCount, when set, replaces those 4.
+     */
+    private const val DEFAULT_TAG_ROOM = 4
+
+    private fun buildTagQuery(query: String, nsfw: Boolean, filters: BrainrotFilters = BrainrotFilters(), manifest: PluginManifest? = null): String = buildString {
         val normalized = normalizeUserQuery(query)
         val tokens = if (normalized.isNotBlank()) normalized.split(' ').filter { it.isNotBlank() } else emptyList()
         if (tokens.isNotEmpty()) {
@@ -88,6 +95,8 @@ object MoebooruEngine : PluginEngine() {
             }
             append(' ')
         }
+        val room = manifest?.maxTagCount?.takeIf { it != Int.MAX_VALUE } ?: DEFAULT_TAG_ROOM
+        excludeTokens(filters.serverExcludeTags, tokens, room - tokens.size).forEach { append(it).append(' ') }
         append(if (nsfw) "-rating:s" else "rating:s")
         append(" order:random")
     }.trim()

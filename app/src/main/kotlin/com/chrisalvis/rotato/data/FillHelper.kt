@@ -50,6 +50,7 @@ class FillHelper(private val context: Context) {
 
         // Fill respects the same blacklist, "Never" tags and blocked images as Discover.
         val blocklist = com.chrisalvis.rotato.data.ContentBlocklist.load(context, globalNsfw)
+        val fetchFilters = filters.copy(serverExcludeTags = blocklist.tags.shuffled())
         var added = 0
         val shuffledCandidates = candidates.shuffled()
         var round = 0
@@ -62,7 +63,7 @@ class FillHelper(private val context: Context) {
                 val remaining = count - added
                 val effectiveNsfw = globalNsfw && src.nsfwEnabled != false && nsfwOverride != false
                 val wallpapers = try {
-                    PluginExecutor.fetchPage(manifest, src, tags.trim(), emptyList(), effectiveNsfw, filters, remaining + 5)
+                    PluginExecutor.fetchPage(manifest, src, tags.trim(), emptyList(), effectiveNsfw, fetchFilters, remaining + 5)
                 } catch (e: Exception) {
                     Log.e("FillHelper", "fetchPage error for ${src.pluginId}", e)
                     emptyList()
