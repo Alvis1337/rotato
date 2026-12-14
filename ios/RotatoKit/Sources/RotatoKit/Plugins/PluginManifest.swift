@@ -1,7 +1,11 @@
 import Foundation
 
 public enum PluginProtocol: String, Codable, CaseIterable, Sendable {
-    case GELBOORU, DANBOORU, MOEBOORU, WALLHAVEN, REDDIT, ZEROCHAN
+    case GELBOORU, DANBOORU, MOEBOORU, WALLHAVEN, REDDIT, ZEROCHAN, BING, WIKIMEDIA, UNSPLASH
+
+    /// Search results from these don't carry the post's tags (Wallhaven returns none, Reddit only
+    /// the subreddit, photo sites a caption), so a Never tag can't be checked on them.
+    public var carriesTags: Bool { ![.WALLHAVEN, .REDDIT, .BING, .WIKIMEDIA, .UNSPLASH].contains(self) }
 
     static func from(_ s: String) -> PluginProtocol? {
         allCases.first { $0.rawValue.caseInsensitiveCompare(s) == .orderedSame }
@@ -48,6 +52,23 @@ public struct PluginManifest: Codable, Hashable, Identifiable, Sendable {
     public var configFields: [PluginConfigField]
     /// Maximum number of tags this source supports in a single query.
     public var maxTagCount: Int
+    /// This site's spelling of tags other sites write differently ("scenery" → "landscape");
+    /// "" means the site has no such tag and it's dropped from searches here.
+    public var tagAliases: [String: String] = [:]
+
+    /// `query` with this site's tag spellings; "-" and "~" prefixes are kept.
+    public func translateQuery(_ query: String) -> String {
+        guard !tagAliases.isEmpty, !query.isBlank else { return query }
+        return query.split(whereSeparator: \.isWhitespace).compactMap { token -> String? in
+            let prefix = String(token.prefix { $0 == "-" || $0 == "~" })
+            let tag = String(token.dropFirst(prefix.count))
+            guard let alias = tagAliases[tag.lowercased()] else { return String(token) }
+            return alias.isBlank ? nil : prefix + alias
+        }.joined(separator: " ")
+    }
+
+    /// Whether posts from this source carry tags a Never tag can be checked against.
+    public var carriesTags: Bool { `protocol`.carriesTags }
 
     /// Adult-only sites (Rule34): their "safe" ratings aren't reliable, so they never load with NSFW off.
     public var adultOnly: Bool { extras["adultOnly"] == "true" || id == "RULE34" }
@@ -89,7 +110,7 @@ public struct PluginManifest: Codable, Hashable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, version, author, description, `protocol`, defaultBaseUrl, instanceUrlConfigurable
-        case safeContent, isPremium, auth, sourceUrl, extras, versionCode, configFields, maxTagCount
+        case safeContent, isPremium, auth, sourceUrl, extras, versionCode, configFields, maxTagCount, tagAliases
     }
 
     enum AuthKeys: String, CodingKey { case type, keyLabel, userLabel, required }
@@ -118,6 +139,9 @@ public struct PluginManifest: Codable, Hashable, Identifiable, Sendable {
         extras = Self.decodeExtras(c)
         versionCode = c.value(.versionCode, 1)
         maxTagCount = c.value(.maxTagCount, Int.max)
+        if let raw = try? c.decodeIfPresent([String: JSONScalar].self, forKey: .tagAliases) {
+            tagAliases = Dictionary(raw.map { ($0.key.lowercased(), $0.value.stringValue) }, uniquingKeysWith: { a, _ in a })
+        }
 
         if let a = try? c.nestedContainer(keyedBy: AuthKeys.self, forKey: .auth) {
             let required = a.value(.required, false)
@@ -186,6 +210,7 @@ public struct PluginManifest: Codable, Hashable, Identifiable, Sendable {
         try c.encode(versionCode, forKey: .versionCode)
         if maxTagCount != Int.max { try c.encode(maxTagCount, forKey: .maxTagCount) }
         if !configFields.isEmpty { try c.encode(configFields, forKey: .configFields) }
+        if !tagAliases.isEmpty { try c.encode(tagAliases, forKey: .tagAliases) }
     }
 }
 

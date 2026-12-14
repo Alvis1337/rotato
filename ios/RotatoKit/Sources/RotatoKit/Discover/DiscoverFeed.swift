@@ -4,6 +4,8 @@ public enum NoResultsReason: Sendable {
     case noSources
     case searchEmpty
     case exhausted
+    /// Every enabled source is one strict Never filtering skips (no tags to check).
+    case onlyUntaggedSources
 }
 
 /// How a source fared in this session (SourceHealth on Android).
@@ -46,6 +48,14 @@ public actor DiscoverFeed {
     public private(set) var query = ""
     public private(set) var health: [String: SourceHealth] = [:]
     public private(set) var hasItems = false
+    /// Names of enabled sources strict Never filtering is skipping right now.
+    public private(set) var strictSkipped: [String] = []
+    /// "Include them anyway": untagged sources join this session despite strict mode.
+    public private(set) var includeUntagged = false
+    private var requestsStrict = false
+    /// Blocked tags in a shuffled order, kept while the set is unchanged, so each site gets a
+    /// different slice of a long list over time but pages stay consistent.
+    private var serverExcludeOrder: (Set<String>, [String]) = ([], [])
 
     public init(db: RotatoDatabase = .shared) {
         self.db = db
@@ -66,6 +76,14 @@ public actor DiscoverFeed {
         db.update(DataFiles.state) { $0.seenKeys = [] }
     }
 
+    /// Lets sources without tags back in for this session even though strict mode is on.
+    public func setIncludeUntagged(_ include: Bool) {
+        guard include != includeUntagged else { return }
+        includeUntagged = include
+        requests = nil
+        caches = [:]
+    }
+
     /// Marks a post as shown elsewhere (undo, restored items) so it isn't served again.
     public func markDisplayed(_ keys: [String]) { displayed.formUnion(keys) }
 
@@ -77,20 +95,28 @@ public actor DiscoverFeed {
         let target = settings.discoverBatchSize * (initial ? 2 : 1)
         let gen = generation
 
-        if requests == nil { requests = buildRequests(settings: settings) }
+        // Never tags from both tiers always apply, whatever the NSFW mode.
+        let blocklist = ContentBlocklist.load(db: db, nsfw: nsfw)
+        let strict = blocklist.skipsUntaggedSources && !includeUntagged
+        if requests == nil || requestsStrict != strict {
+            requests = buildRequests(settings: settings, strict: strict)
+            requestsStrict = strict
+            caches = [:]
+        }
         guard let requests, !requests.isEmpty else {
-            return Batch(items: [], endReached: true, noResults: .noSources)
+            let reason: NoResultsReason = strictSkipped.isEmpty ? .noSources : .onlyUntaggedSources
+            return Batch(items: [], endReached: true, noResults: reason)
         }
 
         var tiers = state.sfwTagTiers
         if nsfw { tiers.merge(state.nsfwTagTiers) { _, b in b } }
-        let blacklist = Set(settings.globalBlacklist.map(normalizeTag)).union(tiers.filter { $0.value == .NEVER }.map(\.key))
         let boost = Set(tiers.filter { $0.value == .LOVE || $0.value == .LIKE }.map(\.key))
         let demote = Set(tiers.filter { $0.value == .DISLIKE }.map(\.key))
-        let blockedUrls = state.blockedUrls
         // Strict filters discard most of a page, so fetch more candidates per call.
-        let f = settings.filters
-        let fetchLimit = (f.aspectRatio != .ANY || f.minResolution != .ANY) ? 200 : 100
+        var f = settings.filters
+        if serverExcludeOrder.0 != blocklist.tags { serverExcludeOrder = (blocklist.tags, Array(blocklist.tags).shuffled()) }
+        f.serverExcludeTags = serverExcludeOrder.1
+        let fetchLimit = (f.aspectRatio != .ANY || f.minResolution != .ANY || f.videoOnly) ? 200 : 100
 
         var items: [Wallpaper] = []
         var skipped = 0
@@ -99,9 +125,12 @@ public actor DiscoverFeed {
             guard gen == generation else { return Batch(items: [], endReached: false, noResults: nil) }
             while items.count < target, let wp = drainOne() {
                 if displayed.contains(wp.key) { skipped += 1; if skipped >= 200 { break }; continue }
-                if wp.hasAnyTag(blacklist) || blockedUrls.contains(wp.fullUrl) || blockedUrls.contains(wp.thumbUrl) { skipped += 1; continue }
+                // Blocked and NSFW posts don't count toward the run of repeats: a long Never list
+                // used to end the feed early.
+                if blocklist.blocks(wp) { continue }
                 // With NSFW off nothing fetched as NSFW is ever shown, whatever cache it came from.
-                if !nsfw && wp.isNsfw { skipped += 1; continue }
+                if !nsfw && wp.isNsfw { continue }
+                if f.videoOnly && !wp.isVideo { continue }
                 skipped = 0
                 displayed.insert(wp.key)
                 items.append(wp)
@@ -134,15 +163,21 @@ public actor DiscoverFeed {
 
     // MARK: Steps
 
-    func buildRequests(settings: RotatoSettings) -> [Request] {
+    func buildRequests(settings: RotatoSettings, strict: Bool = false) -> [Request] {
         let manifests = PluginCatalog(db: db).installed
         let nsfw = settings.effectiveNsfw
-        return SourcesRepository(db: db).sources.filter(\.enabled).compactMap { s in
+        var skipped: [String] = []
+        let built: [Request] = SourcesRepository(db: db).sources.filter(\.enabled).compactMap { s in
             guard let m = manifests.first(where: { $0.id.caseInsensitiveCompare(s.pluginId) == .orderedSame }) else { return nil }
             if m.requiresCredentials && (s.apiKey.isBlank || (m.needsApiUser && s.apiUser.isBlank)) { return nil }
             // Global NSFW is a ceiling: a source can opt out, never back in.
             let effective = nsfw && s.nsfwEnabled != false
             guard PluginExecutor.canServe(m, nsfw: effective, source: s) else { return nil }
+            // Strict Never filtering: posts here carry no tags to check, so the source sits out.
+            if strict && !m.carriesTags {
+                skipped.append(m.isMultiInstance && !s.instanceId.isEmpty ? "r/\(s.instanceId)" : m.name)
+                return nil
+            }
             var queries = [query.isEmpty ? s.tags.trimmingCharacters(in: .whitespaces) : query]
             // Searches with more tags than a source allows would fail there, so skip it.
             if m.maxTagCount != Int.max {
@@ -151,6 +186,8 @@ public actor DiscoverFeed {
             guard !queries.isEmpty else { return nil }
             return Request(source: s, manifest: m, queries: queries, nsfw: effective)
         }
+        strictSkipped = skipped
+        return built
     }
 
     private func cacheKey(_ s: SourceConfig, _ q: String) -> String { "\(s.pluginId):\(s.instanceId):\(q)" }

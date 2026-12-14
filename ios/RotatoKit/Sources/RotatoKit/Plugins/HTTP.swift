@@ -12,6 +12,8 @@ public enum HTTP {
         config.timeoutIntervalForResource = 60
         config.httpAdditionalHeaders = ["User-Agent": browserUA]
         config.urlCache = nil
+        // Images of posts hidden by a Never tag are refused here, before any request goes out.
+        config.protocolClasses = [BlockedImageURLProtocol.self] + (config.protocolClasses ?? [])
         return URLSession(configuration: config)
     }()
 

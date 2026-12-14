@@ -57,12 +57,32 @@ public enum PluginExecutor {
         .WALLHAVEN: WallhavenEngine(),
         .REDDIT: RedditEngine(),
         .ZEROCHAN: ZerochanEngine(),
+        .BING: BingEngine(),
+        .WIKIMEDIA: WikimediaEngine(),
+        .UNSPLASH: UnsplashEngine(),
     ]
 
     public static func fetchPage(_ r: FetchRequest) async -> [Wallpaper] {
         guard let engine = engines[r.manifest.protocol], engine.canServe(r.manifest, nsfw: r.nsfw, source: r.source) else { return [] }
-        return await engine.fetchPage(r)
+        var req = r
+        req.query = r.manifest.translateQuery(r.query)
+        // Every searched tag was one this site doesn't have: nothing here can match.
+        if req.query.isBlank && !r.query.isBlank { return [] }
+        req.filters.serverExcludeTags = translateExcludes(r.manifest, r.filters.serverExcludeTags)
+        return await engine.fetchPage(req)
     }
+
+    /// Blocked tags in this site's spelling; ones the site doesn't have are left to the phone.
+    static func translateExcludes(_ manifest: PluginManifest, _ tags: [String]) -> [String] {
+        guard !tags.isEmpty, !manifest.tagAliases.isEmpty else { return tags }
+        return tags.compactMap { tag in
+            guard let alias = manifest.tagAliases[tag.lowercased()] else { return tag }
+            return alias.isBlank ? nil : alias
+        }
+    }
+
+    /// Whether posts from this source carry tags a Never tag can be checked against.
+    public static func carriesTags(_ manifest: PluginManifest) -> Bool { manifest.carriesTags }
 
     public static func fetchOne(_ r: FetchRequest) async -> Wallpaper? {
         var req = r
@@ -73,6 +93,41 @@ public enum PluginExecutor {
     public static func canServe(_ manifest: PluginManifest, nsfw: Bool, source: SourceConfig) -> Bool {
         engines[manifest.protocol]?.canServe(manifest, nsfw: nsfw, source: source) ?? false
     }
+}
+
+// MARK: - Never-tag excludes
+
+/// Blocked tags as `-tag` tokens, at most `budget`, skipping ones that are already part of the
+/// search or that the site would read as an operator (spaces, `:`, `*`, `~`).
+func excludeTokens(_ tags: [String], queryTokens: [String], budget: Int) -> [String] {
+    guard budget > 0, !tags.isEmpty else { return [] }
+    let named = Set(queryTokens.map { String($0.drop { $0 == "-" || $0 == "~" }) })
+    var seen = Set<String>()
+    var out: [String] = []
+    for raw in tags {
+        let t = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        guard let first = t.first, first != "-", !named.contains(t),
+              !t.contains(where: { $0.isWhitespace || $0 == ":" || $0 == "*" || $0 == "~" }),
+              seen.insert(t).inserted else { continue }
+        out.append("-" + t)
+        if out.count >= budget { break }
+    }
+    return out
+}
+
+/// Loads with the blocked-tag excludes first, then once more without them if the site refused
+/// the search or returned nothing. The tag limits the excludes are fitted to are best guesses; a
+/// site that counts differently answers an over-limit search with an error, and the source went
+/// dry. Posts from the retry are still filtered on the phone, so nothing blocked gets through.
+func withExcludeFallback<T>(
+    _ filters: DiscoverFilters, isEmpty: (T) -> Bool, _ load: (DiscoverFilters) async -> T?
+) async -> T? {
+    let first = await load(filters)
+    if filters.serverExcludeTags.isEmpty { return first }
+    if let first, !isEmpty(first) { return first }
+    var plain = filters
+    plain.serverExcludeTags = []
+    return await load(plain) ?? first
 }
 
 // MARK: - Gelbooru family (Gelbooru, Rule34, Safebooru)
@@ -87,26 +142,39 @@ struct GelbooruEngine: PluginEngine {
     func fetchPage(_ r: FetchRequest) async -> [Wallpaper] {
         let base = r.baseUrl
         let extras = r.manifest.extras
-        let tagQuery = buildTagQuery(r.query, nsfw: r.nsfw, extras: extras, filters: r.filters)
         let auth = (!r.source.apiKey.isBlank && !r.source.apiUser.isBlank)
             ? "&api_key=\(r.source.apiKey.urlEncoded)&user_id=\(r.source.apiUser.urlEncoded)" : ""
-        let url = "\(base)/index.php?page=dapi&s=post&q=index&json=1&limit=\(r.limit)&tags=\(tagQuery.urlEncoded)\(auth)"
-        guard let posts = await loadPage(url: url, base: base, tagQuery: tagQuery, auth: auth, limit: r.limit, extras: extras) else { return [] }
+        // Gelbooru-style sites return at most 100 per page.
+        let limit = min(r.limit, 100)
+        let posts = await withExcludeFallback(r.filters, isEmpty: { (p: [[String: Any]]) in p.isEmpty }) { f in
+            let tagQuery = buildTagQuery(r.query, nsfw: r.nsfw, extras: extras, filters: f, maxTagCount: r.manifest.maxTagCount)
+            let url = "\(base)/index.php?page=dapi&s=post&q=index&json=1&limit=\(limit)&tags=\(tagQuery.urlEncoded)\(auth)"
+            return await loadPage(url: url, base: base, tagQuery: tagQuery, auth: auth, limit: limit, extras: extras)
+        }
+        guard let posts else { return [] }
         return posts.compactMap { post in
             let id = post.str("id")
             if r.exclude.contains(id) { return nil }
-            guard r.filters.matches(width: post.int("width"), height: post.int("height")) else { return nil }
+            let video = MediaType.isVideoURL(post.str("file_url").ifBlank(post.str("image")))
+            guard r.filters.matches(width: post.int("width"), height: post.int("height"), isVideo: video) else { return nil }
             return build(post, base: base, manifest: r.manifest, extras: extras, nsfw: r.nsfw)
         }
     }
 
-    func buildTagQuery(_ query: String, nsfw: Bool, extras: [String: String], filters: DiscoverFilters) -> String {
+    /// Most blocked tags sent as `-tag` excludes on sites with no tag limit of their own (Rule34,
+    /// Safebooru), so a long blocklist doesn't make every search slow. Sites with a limit
+    /// (Gelbooru's maxTagCount) get whatever room the searched tags leave.
+    static let maxServerExcludes = 6
+
+    func buildTagQuery(_ query: String, nsfw: Bool, extras: [String: String], filters: DiscoverFilters, maxTagCount: Int = Int.max) -> String {
         let tokens = queryTokens(query)
         let rating = extras["ratingTag"] ?? "general"
         var parts: [String] = []
         if !tokens.isEmpty {
             parts.append(filters.matchAny && tokens.count > 1 ? "( \(tokens.joined(separator: " ~ ")) )" : tokens.joined(separator: " "))
         }
+        let room = maxTagCount == Int.max ? Self.maxServerExcludes : min(maxTagCount - tokens.count, Self.maxServerExcludes)
+        parts += excludeTokens(filters.serverExcludeTags, queryTokens: tokens, budget: room)
         parts.append(nsfw ? "-rating:\(rating)" : "rating:\(rating)")
         return parts.joined(separator: " ")
     }
@@ -194,7 +262,8 @@ struct DanbooruEngine: PluginEngine {
         return arr.compactMap { post in
             let id = String(post.int("id"))
             if r.exclude.contains(id) { return nil }
-            guard r.filters.matches(width: post.int("image_width"), height: post.int("image_height")) else { return nil }
+            let video = MediaType.isVideoURL(post.str("file_url").ifBlank(post.str("large_file_url")))
+            guard r.filters.matches(width: post.int("image_width"), height: post.int("image_height"), isVideo: video) else { return nil }
             if post.str("file_url").isBlank && post.str("large_file_url").isBlank { return nil }
             return build(post, base: base, manifest: r.manifest, nsfw: r.nsfw)
         }
@@ -256,12 +325,16 @@ actor LevelCache {
 struct MoebooruEngine: PluginEngine {
     func fetchPage(_ r: FetchRequest) async -> [Wallpaper] {
         let base = r.baseUrl
-        let tagQuery = buildTagQuery(r.query, nsfw: r.nsfw, filters: r.filters)
-        guard let arr = await HTTP.jsonArray("\(base)/post.json?tags=\(tagQuery.urlEncoded)&limit=\(r.limit)") else { return [] }
+        let arr = await withExcludeFallback(r.filters, isEmpty: { (a: [[String: Any]]) in a.isEmpty }) { f in
+            let tagQuery = buildTagQuery(r.query, nsfw: r.nsfw, filters: f, maxTagCount: r.manifest.maxTagCount)
+            return await HTTP.jsonArray("\(base)/post.json?tags=\(tagQuery.urlEncoded)&limit=\(min(r.limit, 100))")
+        }
+        guard let arr else { return [] }
         return arr.compactMap { post in
             let id = String(post.int("id"))
             if r.exclude.contains(id) { return nil }
-            guard r.filters.matches(width: post.int("width"), height: post.int("height")) else { return nil }
+            let video = MediaType.isVideoURL(post.str("file_url"))
+            guard r.filters.matches(width: post.int("width"), height: post.int("height"), isVideo: video) else { return nil }
             let full = post.str("file_url")
             guard !full.isBlank else { return nil }
             let isVideo = MediaType.isVideoURL(full)
@@ -275,12 +348,19 @@ struct MoebooruEngine: PluginEngine {
         }
     }
 
-    func buildTagQuery(_ query: String, nsfw: Bool, filters: DiscoverFilters) -> String {
+    /// Moebooru refuses a search of more than 6 tags, rating and order included ("You can only
+    /// search up to 6 tags at once"), which leaves 4 for searched tags and excludes. A
+    /// manifest's maxTagCount, when set, replaces those 4.
+    static let defaultTagRoom = 4
+
+    func buildTagQuery(_ query: String, nsfw: Bool, filters: DiscoverFilters, maxTagCount: Int = Int.max) -> String {
         let tokens = queryTokens(query)
         var parts: [String] = []
         if !tokens.isEmpty {
             parts.append(filters.matchAny && tokens.count > 1 ? tokens.map { "~\($0)" }.joined(separator: " ") : tokens.joined(separator: " "))
         }
+        let room = (maxTagCount == Int.max ? Self.defaultTagRoom : maxTagCount) - tokens.count
+        parts += excludeTokens(filters.serverExcludeTags, queryTokens: tokens, budget: room)
         parts.append(nsfw ? "-rating:s" : "rating:s")
         parts.append("order:random")
         return parts.joined(separator: " ")
@@ -298,7 +378,12 @@ struct WallhavenEngine: PluginEngine {
 
     func fetchPage(_ r: FetchRequest) async -> [Wallpaper] {
         let base = r.baseUrl
-        guard let json = await HTTP.jsonObject(buildUrl(r)), let data = json.objs("data") else { return [] }
+        let data = await withExcludeFallback(r.filters, isEmpty: { (d: [[String: Any]]) in d.isEmpty }) { f in
+            var req = r
+            req.filters = f
+            return await HTTP.jsonObject(buildUrl(req))?.objs("data")
+        }
+        guard let data else { return [] }
         return data.compactMap { post in
             let id = post.str("id")
             guard !id.isBlank, !r.exclude.contains(id) else { return nil }
@@ -320,9 +405,11 @@ struct WallhavenEngine: PluginEngine {
 
     func buildUrl(_ r: FetchRequest) -> String {
         let purity = effectivePurity(r.source.wallhavenPurity, nsfw: r.nsfw)
-        let categories = r.filters.animeOnly ? "010" : "111"
+        // categories = general/anime/people bits; a manifest can pin them (Wallhaven Photos: "100").
+        let categories = r.manifest.extras["categories"] ?? (r.filters.animeOnly ? "010" : "111")
         // Wallhaven tags use spaces; booru-style queries arrive with underscores.
-        let q = r.query.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "_", with: " ")
+        let query = r.query.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "_", with: " ")
+        let q = ([query] + excludes(query, r.filters)).filter { !$0.isBlank }.joined(separator: " ")
         var url = "\(r.baseUrl)/api/v1/search?q=\(q.urlEncoded)&categories=\(categories)&purity=\(purity)&sorting=random"
         let f = r.filters
         switch f.minResolution {
@@ -340,6 +427,20 @@ struct WallhavenEngine: PluginEngine {
         if !r.source.apiKey.isBlank { url += "&apikey=\(r.source.apiKey.urlEncoded)" }
         return url
     }
+
+    /// Blocked tags sent as Wallhaven `-tag` excludes. Search results carry no tags, so this is
+    /// the only way a Never tag can keep a Wallhaven post off the phone. Only one-word tags go:
+    /// Wallhaven tags are written with spaces, and "-hatsune miku" would exclude "hatsune" and
+    /// search for "miku".
+    func excludes(_ query: String, _ filters: DiscoverFilters) -> [String] {
+        excludeTokens(
+            filters.serverExcludeTags.filter { !$0.contains("_") && !$0.contains(" ") },
+            queryTokens: query.split(whereSeparator: \.isWhitespace).map(String.init),
+            budget: Self.maxExcludes
+        )
+    }
+
+    static let maxExcludes = 12
 
     private func effectivePurity(_ stored: String, nsfw: Bool) -> String {
         let s = Array(stored.count == 3 ? stored : "110")
@@ -367,9 +468,9 @@ struct RedditEngine: PluginEngine {
             guard !id.isBlank, !r.exclude.contains(id) else { continue }
             let preview = post.obj("preview")?.objs("images")?.first
             let src = preview?.obj("source")
-            guard r.filters.matches(width: src?.int("width") ?? 0, height: src?.int("height") ?? 0) else { continue }
             guard let full = mediaUrl(post) else { continue }
             let isVideo = MediaType.isVideoURL(full)
+            guard r.filters.matches(width: src?.int("width") ?? 0, height: src?.int("height") ?? 0, isVideo: isVideo) else { continue }
             let thumb = (preview?.objs("resolutions")?.last?.str("url")).map(unescapeHTML)?.nilIfBlank
                 ?? (src?.str("url")).map(unescapeHTML)?.nilIfBlank ?? full
             let w = src?.int("width") ?? 0, h = src?.int("height") ?? 0

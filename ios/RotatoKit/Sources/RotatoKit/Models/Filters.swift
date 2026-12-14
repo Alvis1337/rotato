@@ -73,23 +73,34 @@ public struct DiscoverFilters: Codable, Hashable, Sendable {
     public var animeOnly: Bool = false
     /// Space-separated tags are OR'd (any match) instead of AND'd.
     public var matchAny: Bool = false
+    /// Discover shows video posts only ("Videos only").
+    public var videoOnly: Bool = false
+    /// Blocked tags sent to the site as `-tag` excludes, as many as its tag limit leaves room
+    /// for; the rest are still filtered out on the phone. Set per fetch, never saved.
+    public var serverExcludeTags: [String] = []
 
     public init(
         minResolution: MinResolution = .ANY, aspectRatio: AspectRatio = .ANY,
         phoneScreenWidth: Int = 0, phoneScreenHeight: Int = 0,
-        animeOnly: Bool = false, matchAny: Bool = false
+        animeOnly: Bool = false, matchAny: Bool = false, videoOnly: Bool = false,
+        serverExcludeTags: [String] = []
     ) {
         self.minResolution = minResolution; self.aspectRatio = aspectRatio
         self.phoneScreenWidth = phoneScreenWidth; self.phoneScreenHeight = phoneScreenHeight
-        self.animeOnly = animeOnly; self.matchAny = matchAny
+        self.animeOnly = animeOnly; self.matchAny = matchAny; self.videoOnly = videoOnly
+        self.serverExcludeTags = serverExcludeTags
     }
 
     /// Smallest image that still looks sharp on the screen: 10% under it.
     public var phoneMinWidth: Int { Int(Double(phoneScreenWidth) * 0.9) }
     public var phoneMinHeight: Int { Int(Double(phoneScreenHeight) * 0.9) }
 
-    /// Returns true if the image dimensions satisfy the resolution and ratio filters.
-    public func matches(width: Int, height: Int) -> Bool {
+    /// Returns true if a post's dimensions satisfy the resolution and ratio filters. These are
+    /// wallpaper-fit filters, so they apply to images only: almost no video is uploaded at
+    /// wallpaper size or shape, and applying them hid every video from Discover.
+    public func matches(width: Int, height: Int, isVideo: Bool = false) -> Bool {
+        if videoOnly && !isVideo { return false }
+        if isVideo { return true }
         if width <= 0 || height <= 0 { return true } // unknown dimensions: let it through
         switch minResolution {
         case .ANY: break
@@ -113,7 +124,7 @@ public struct DiscoverFilters: Codable, Hashable, Sendable {
         return true
     }
 
-    enum CodingKeys: String, CodingKey { case minResolution, aspectRatio, phoneScreenWidth, phoneScreenHeight, animeOnly, matchAny }
+    enum CodingKeys: String, CodingKey { case minResolution, aspectRatio, phoneScreenWidth, phoneScreenHeight, animeOnly, matchAny, videoOnly }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -123,5 +134,6 @@ public struct DiscoverFilters: Codable, Hashable, Sendable {
         phoneScreenHeight = c.value(.phoneScreenHeight, 0)
         animeOnly = c.value(.animeOnly, false)
         matchAny = c.value(.matchAny, false)
+        videoOnly = c.value(.videoOnly, false)
     }
 }

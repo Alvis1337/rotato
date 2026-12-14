@@ -12,15 +12,18 @@ public enum BackupService {
         var collectionWallpapers: [CollectionEntry]
         var installedPlugins: [PluginManifest]
         var iosSettings: RotatoSettings?
+        var taste: Taste?
 
         enum CodingKeys: String, CodingKey {
-            case version, sources, preferences, collections, collectionWallpapers, installedPlugins, iosSettings
+            case version, sources, preferences, collections, collectionWallpapers, installedPlugins, iosSettings, taste
         }
 
         init(sources: [SourceConfig], preferences: Preferences, collections: [WallpaperCollection],
-             collectionWallpapers: [CollectionEntry], installedPlugins: [PluginManifest], iosSettings: RotatoSettings?) {
+             collectionWallpapers: [CollectionEntry], installedPlugins: [PluginManifest], iosSettings: RotatoSettings?,
+             taste: Taste?) {
             self.sources = sources; self.preferences = preferences; self.collections = collections
             self.collectionWallpapers = collectionWallpapers; self.installedPlugins = installedPlugins; self.iosSettings = iosSettings
+            self.taste = taste
         }
 
         init(from decoder: Decoder) throws {
@@ -35,7 +38,17 @@ public enum BackupService {
             collectionWallpapers = (c.optionalValue(.collectionWallpapers) as LossyArray<CollectionEntry>?)?.elements ?? []
             installedPlugins = (c.optionalValue(.installedPlugins) as LossyArray<PluginManifest>?)?.elements ?? []
             iosSettings = c.optionalValue(.iosSettings)
+            taste = c.optionalValue(.taste)
         }
+    }
+
+    /// Tag tiers (Never included), the blacklist and blocked images. Both apps read and write
+    /// this section; a backup without it leaves the phone's taste as it is.
+    struct Taste: Codable {
+        var sfwTagTiers: [String: String]?
+        var nsfwTagTiers: [String: String]?
+        var globalBlacklist: [String]?
+        var blockedUrls: [String]?
     }
 
     /// The preferences both apps share.
@@ -60,7 +73,14 @@ public enum BackupService {
             // Device photos live only on this phone.
             collectionWallpapers: db.read(DataFiles.entries).filter { !$0.isDeviceImage },
             installedPlugins: db.read(DataFiles.plugins),
-            iosSettings: s
+            iosSettings: s,
+            taste: {
+                let st = db.read(DataFiles.state)
+                return Taste(
+                    sfwTagTiers: st.sfwTagTiers.mapValues(\.rawValue), nsfwTagTiers: st.nsfwTagTiers.mapValues(\.rawValue),
+                    globalBlacklist: s.globalBlacklist, blockedUrls: st.blockedUrls.sorted()
+                )
+            }()
         )
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -98,6 +118,27 @@ public enum BackupService {
                 if let v = p.aspectRatio.flatMap(AspectRatio.init) { s.filters.aspectRatio = v }
             }
         }
-        return "Restored \(backup.collections.count) collections, \(added) wallpapers, \(backup.sources.count) sources"
+        var tierCount = 0
+        if let t = backup.taste {
+            func tiers(_ raw: [String: String]?) -> [String: TagTier] {
+                Dictionary((raw ?? [:]).compactMap { k, v in TagTier(rawValue: v.uppercased()).map { (normalizeTag(k), $0) } },
+                           uniquingKeysWith: { _, b in b })
+            }
+            let sfw = tiers(t.sfwTagTiers), nsfw = tiers(t.nsfwTagTiers)
+            tierCount = sfw.count + nsfw.count
+            db.update(DataFiles.state) { st in
+                st.sfwTagTiers.merge(sfw) { _, b in b }
+                st.nsfwTagTiers.merge(nsfw) { _, b in b }
+                st.blockedUrls.formUnion(t.blockedUrls ?? [])
+            }
+            if let bl = t.globalBlacklist, !bl.isEmpty {
+                db.update(DataFiles.settings) { s in
+                    let have = Set(s.globalBlacklist.map(normalizeTag))
+                    s.globalBlacklist += bl.filter { !have.contains(normalizeTag($0)) }
+                }
+            }
+        }
+        let tasteNote = tierCount > 0 ? ", \(tierCount) tag tiers" : ""
+        return "Restored \(backup.collections.count) collections, \(added) wallpapers, \(backup.sources.count) sources\(tasteNote)"
     }
 }

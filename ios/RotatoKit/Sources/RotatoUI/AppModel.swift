@@ -43,6 +43,7 @@ public final class AppModel {
         catalog = PluginCatalog(db: db)
         pool = RotationPool(db: db)
         engine = RotationEngine(db: db)
+        catalog.installNewBundled()
         reload()
     }
 
@@ -320,7 +321,10 @@ public final class AppModel {
         catalog.installAllBundled()
         for id in pluginIds { sourcesRepo.setPluginEnabled(id, true) }
         _ = collectionsRepo.findOrCreate(name: "Favorites")
-        updateSettings { $0.setupDone = true }
+        updateSettings { s in
+            s.setupDone = true
+            s.knownBundledPlugins = PluginCatalog.bundled.map(\.id)
+        }
         reload()
     }
 }

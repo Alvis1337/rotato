@@ -24,7 +24,13 @@ public struct PluginCatalog: Sendable {
     public static let storeIndexURL = "https://raw.githubusercontent.com/Alvis1337/rotato/main/plugin-store/index.json"
     public static let defaultStoreName = "Rotato Official"
     public static let redditId = "REDDIT"
-    static let bundledIds: Set<String> = ["GELBOORU", "DANBOORU", "RULE34", "SAFEBOORU", "WALLHAVEN", "KONACHAN", "YANDERE", "ZEROCHAN", "REDDIT"]
+    static let bundledIds: Set<String> = [
+        "GELBOORU", "DANBOORU", "RULE34", "SAFEBOORU", "WALLHAVEN", "KONACHAN", "YANDERE", "ZEROCHAN", "REDDIT",
+        "BING", "WIKIMEDIA", "WALLHAVEN_PHOTOS", "UNSPLASH",
+    ]
+    /// Bundled before the photo sources arrived: an install that has these but no record of
+    /// what it was offered gets only the newer ones.
+    static let originalBundledIds: Set<String> = ["GELBOORU", "DANBOORU", "RULE34", "SAFEBOORU", "WALLHAVEN", "KONACHAN", "YANDERE", "ZEROCHAN", "REDDIT"]
 
     public let db: RotatoDatabase
 
@@ -72,6 +78,30 @@ public struct PluginCatalog: Sendable {
         guard !missing.isEmpty else { return }
         db.update(DataFiles.plugins) { $0 += missing }
         SourcesRepository(db: db).ensureRows(for: missing.map(\.id))
+    }
+
+    /// After an app update: installs bundled plugins this install hasn't been offered yet (they
+    /// start switched off) and refreshes bundled manifests the user still has to their newer
+    /// versions. Removed ones aren't brought back.
+    public func installNewBundled() {
+        let settings = db.read(DataFiles.settings)
+        guard settings.setupDone else { return }
+        var known = Set(settings.knownBundledPlugins)
+        if known.isEmpty { known = Self.originalBundledIds }
+        let bundled = Self.bundled
+        let fresh = bundled.filter { !known.contains($0.id) }
+        db.update(DataFiles.plugins) { all in
+            for (i, m) in all.enumerated() {
+                if let b = bundled.first(where: { $0.id == m.id }), m.sourceUrl == nil, b.versionCode > m.versionCode { all[i] = b }
+            }
+            let have = Set(all.map(\.id))
+            all += fresh.filter { !have.contains($0.id) }
+        }
+        if !fresh.isEmpty { SourcesRepository(db: db).ensureRows(for: fresh.map(\.id)) }
+        let ids = bundled.map(\.id)
+        if Set(settings.knownBundledPlugins) != Set(ids) {
+            db.update(DataFiles.settings) { $0.knownBundledPlugins = ids }
+        }
     }
 
     public func uninstall(_ id: String) {

@@ -1,28 +1,178 @@
 import Foundation
 
-/// Tags and URLs that must never be added: the global blacklist, "Never" tiers and blocked images.
+/// Tags and URLs that must never be shown: the global blacklist, "Never" tiers and blocked images.
 public struct ContentBlocklist: Sendable {
     public let tags: Set<String>
     public let urls: Set<String>
+    /// Strict mode is on and something is blocked: sources without tags sit out.
+    public let skipsUntaggedSources: Bool
 
-    public init(tags: Set<String>, urls: Set<String>) {
+    public init(tags: Set<String>, urls: Set<String>, skipsUntaggedSources: Bool = false) {
         self.tags = tags
         self.urls = urls
+        self.skipsUntaggedSources = skipsUntaggedSources
     }
 
+    /// False for a source whose posts can't be checked against Never tags while strict mode is on.
+    public func allowsSource(_ manifest: PluginManifest) -> Bool {
+        !skipsUntaggedSources || manifest.carriesTags
+    }
+
+    /// True when `wp` must not be shown. A blocked post's image URLs are also handed to
+    /// `BlockedImageGate`, so if one is ever passed to an image loader anyway the request is
+    /// refused on the phone instead of going out to the site.
     public func blocks(_ wp: Wallpaper) -> Bool {
-        wp.hasAnyTag(tags) || (!urls.isEmpty && (urls.contains(wp.fullUrl) || urls.contains(wp.thumbUrl)))
+        let matched = tags.isEmpty ? [] : wp.tags.map(normalizeTag).filter { tags.contains($0) }
+        let byUrl = !urls.isEmpty && (urls.contains(wp.fullUrl) || urls.contains(wp.thumbUrl))
+        if matched.isEmpty && !byUrl { return false }
+        BlockedImageGate.shared.record(wp, matchedTags: matched)
+        return true
     }
 
-    public static func load(db: RotatoDatabase = .shared, nsfw: Bool) -> ContentBlocklist {
+    /// The blocklist in force. "Never" in either tier always applies: a tag marked Never in the
+    /// NSFW tier can turn up on posts rated safe too, and with NSFW off those were let through.
+    /// `nsfw` is kept for callers; it no longer narrows the list.
+    public static func load(db: RotatoDatabase = .shared, nsfw: Bool = false) -> ContentBlocklist {
         let settings = db.read(DataFiles.settings)
         let state = db.read(DataFiles.state)
-        var tiers = state.sfwTagTiers
-        if nsfw { tiers.merge(state.nsfwTagTiers) { _, b in b } }
-        let never = tiers.filter { $0.value == .NEVER }.map(\.key)
-        let tags = Set((settings.globalBlacklist + never).map(normalizeTag))
-        return ContentBlocklist(tags: tags, urls: state.blockedUrls)
+        let never = (Array(state.sfwTagTiers) + Array(state.nsfwTagTiers)).filter { $0.value == .NEVER }.map(\.key)
+        let tags = Set((settings.globalBlacklist + never).map(normalizeTag).filter { !$0.isEmpty })
+        let urls = state.blockedUrls
+        // Saved images stay the user's call: the gate never refuses one, even with a Never tag.
+        BlockedImageGate.shared.update(tags: tags, urls: urls, saved: SavedImageUrls.current(db: db))
+        return ContentBlocklist(tags: tags, urls: urls, skipsUntaggedSources: settings.strictNeverSources && !tags.isEmpty)
     }
+}
+
+/// Image URLs of everything saved in the Library, re-read only when the entries file changes:
+/// the blocklist loads on every Discover page.
+enum SavedImageUrls {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: (stamp: Date?, urls: Set<String>)?
+
+    static func current(db: RotatoDatabase) -> Set<String> {
+        let stamp = (try? FileManager.default.attributesOfItem(
+            atPath: db.directory.appendingPathComponent(DataFiles.entries.name).path
+        ))?[.modificationDate] as? Date
+        lock.lock(); defer { lock.unlock() }
+        if let cache, cache.stamp == stamp, stamp != nil { return cache.urls }
+        let urls = Set(db.read(DataFiles.entries).flatMap { [$0.thumbUrl, $0.sampleUrl, $0.fullUrl] }.filter { !$0.isBlank })
+        cache = (stamp, urls)
+        return urls
+    }
+}
+
+/// Last line of defence for "never load a blocked image": every post a `ContentBlocklist` turned
+/// away has its image URLs remembered here (for this run of the app), and
+/// `BlockedImageURLProtocol`, installed on the app's one URLSession, answers a request for one of
+/// them on the phone without contacting the site. Video players check `refuses` before opening a
+/// URL. A URL is only refused while the tag that blocked it is still blocked, so taking a tag off
+/// Never lets its images load again.
+public final class BlockedImageGate: @unchecked Sendable {
+    public static let shared = BlockedImageGate()
+
+    /// Prefix for a reason that is a blocked image URL rather than a tag.
+    private static let byUrl = "\u{0}"
+    /// Most URLs remembered at once; past this the oldest are forgotten first.
+    static let maxSeen = 20_000
+
+    private let lock = NSLock()
+    private var activeTags: Set<String> = []
+    private var activeUrls: Set<String> = []
+    /// Images saved in the Library, which load whatever their tags.
+    private var savedUrls: Set<String> = []
+    /// Image URL → why its post was blocked (tags, or byUrl + the blocked image's URL), with a
+    /// use counter so a long session drops its least recently used entries rather than all.
+    private var seen: [String: (reasons: Set<String>, tick: Int)] = [:]
+    private var tick = 0
+
+    init() {}
+
+    public func update(tags: Set<String>, urls: Set<String>, saved: Set<String>? = nil) {
+        let canon = saved.map { Set($0.map(Self.canonical)) }
+        lock.lock(); defer { lock.unlock() }
+        activeTags = tags
+        activeUrls = urls
+        if let canon { savedUrls = canon }
+    }
+
+    func record(_ wp: Wallpaper, matchedTags: [String]) {
+        let keys = [wp.thumbUrl, wp.sampleUrl, wp.fullUrl].filter { !$0.isBlank }.map(Self.canonical)
+        lock.lock(); defer { lock.unlock() }
+        let reasons = Set(matchedTags).union(
+            [wp.fullUrl, wp.thumbUrl].filter { !$0.isBlank && activeUrls.contains($0) }.map { Self.byUrl + $0 }
+        )
+        for key in keys {
+            tick += 1
+            seen[key] = ((seen[key]?.reasons ?? []).union(reasons), tick)
+        }
+        if seen.count > Self.maxSeen {
+            let drop = seen.sorted { $0.value.tick < $1.value.tick }.prefix(seen.count - Self.maxSeen * 3 / 4)
+            for (k, _) in drop { seen[k] = nil }
+        }
+    }
+
+    /// URLs are compared the way URLSession spells them.
+    static func canonical(_ url: String) -> String { URL(string: url)?.absoluteString ?? url }
+
+    /// True when `url` belongs to a post that's blocked right now.
+    public func refuses(_ url: String) -> Bool {
+        let key = Self.canonical(url)
+        lock.lock(); defer { lock.unlock() }
+        if activeUrls.contains(url) || activeUrls.contains(key) { return true }
+        if savedUrls.contains(key) { return false }
+        guard var entry = seen[key] else { return false }
+        tick += 1
+        entry.tick = tick
+        seen[key] = entry
+        return entry.reasons.contains { r in
+            r.hasPrefix(Self.byUrl) ? activeUrls.contains(String(r.dropFirst(Self.byUrl.count))) : activeTags.contains(r)
+        }
+    }
+
+    /// Forgets everything (checks only).
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        activeTags = []; activeUrls = []; savedUrls = []; seen = [:]; tick = 0
+    }
+}
+
+/// Answers requests `BlockedImageGate` refuses with a local 403, so a blocked image never leaves
+/// the phone. Installed on `HTTP.session`.
+public final class BlockedImageURLProtocol: URLProtocol {
+    public override class func canInit(with request: URLRequest) -> Bool {
+        guard let url = request.url?.absoluteString else { return false }
+        return BlockedImageGate.shared.refuses(url)
+    }
+
+    public override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    public override func startLoading() {
+        let url = request.url ?? URL(string: "about:blank")!
+        let response = HTTPURLResponse(url: url, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["X-Rotato": "Blocked by a Never tag"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    public override func stopLoading() {}
+}
+
+/// Heads-up after `tag` is set to Never: saved images carrying it stay in the Library and keep
+/// rotating (that's the user's call), so say how many there are. nil when there are none.
+public func savedWithNeverTagNotice(_ tag: String, db: RotatoDatabase = .shared) -> String? {
+    let key = normalizeTag(tag)
+    guard !key.isEmpty else { return nil }
+    var seen = Set<String>()
+    let count = db.read(DataFiles.entries)
+        .filter { seen.insert($0.fullUrl.ifBlank("\($0.source):\($0.sourceId)")).inserted }
+        .filter { $0.tags.contains { normalizeTag($0) == key } }
+        .count
+    guard count > 0 else { return nil }
+    let label = tag.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "_", with: " ")
+    return count == 1
+        ? "1 saved image in your Library is tagged \"\(label)\". It stays there and in rotation."
+        : "\(count) saved images in your Library are tagged \"\(label)\". They stay there and in rotation."
 }
 
 /// What Discover has learned without being told: saves and sets nudge an image's tags up, skips
@@ -81,6 +231,7 @@ public struct CollectionFiller: Sendable {
         let manifests = PluginCatalog(db: db).installed
         let settings = db.read(DataFiles.settings)
         let globalNsfw = settings.effectiveNsfw
+        let blocklist = ContentBlocklist.load(db: db, nsfw: globalNsfw)
         func manifest(_ s: SourceConfig) -> PluginManifest? {
             manifests.first { $0.id.caseInsensitiveCompare(s.pluginId) == .orderedSame }
         }
@@ -90,7 +241,7 @@ public struct CollectionFiller: Sendable {
             guard s.enabled else { return false }
             if let pluginId, s.pluginId != pluginId { return false }
             if let instanceId, s.instanceId != instanceId { return false }
-            guard let m = manifest(s) else { return false }
+            guard let m = manifest(s), blocklist.allowsSource(m) else { return false }
             return PluginExecutor.canServe(m, nsfw: nsfw(s), source: s)
         }.shuffled()
         guard !candidates.isEmpty else { return 0 }
@@ -99,7 +250,8 @@ public struct CollectionFiller: Sendable {
         filters.minResolution = minResolution
         filters.aspectRatio = aspectRatio
         filters.matchAny = matchAny
-        let blocklist = ContentBlocklist.load(db: db, nsfw: globalNsfw)
+        filters.videoOnly = false
+        filters.serverExcludeTags = Array(blocklist.tags).shuffled()
         let repo = CollectionsRepository(db: db)
         var added = 0
         for _ in 0..<15 where added < count {

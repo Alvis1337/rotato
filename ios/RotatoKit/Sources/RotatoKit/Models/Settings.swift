@@ -93,6 +93,38 @@ public struct AutoPauseSettings: Codable, Hashable, Sendable {
     }
 }
 
+/// The full-screen viewer and Discover's slideshow / one-handed mode.
+public struct ViewerSettings: Codable, Hashable, Sendable {
+    /// Once the controls are tapped away they stay away on the next image.
+    public var keepChromeHidden: Bool = true
+    /// Seconds per picture in the slideshow; 0 = no timer (one-handed browsing). Videos always
+    /// play all the way through before it moves on.
+    public var slideshowIntervalSecs: Int = 5
+    public var controlsOnLeft: Bool = false
+    public var tapEdgesToTurn: Bool = true
+    /// Extra buttons in the slideshow's thumb controls.
+    public var slideshowActions: Set<String> = [Self.actionSave, Self.actionSkip]
+
+    public static let actionSave = "save"
+    public static let actionSkip = "skip"
+    public static let actionSet = "set"
+    public static let intervalOptions = [0, 3, 5, 10, 30]
+
+    public init() {}
+
+    enum CodingKeys: String, CodingKey { case keepChromeHidden, slideshowIntervalSecs, controlsOnLeft, tapEdgesToTurn, slideshowActions }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ViewerSettings()
+        keepChromeHidden = c.value(.keepChromeHidden, d.keepChromeHidden)
+        slideshowIntervalSecs = max(c.value(.slideshowIntervalSecs, d.slideshowIntervalSecs), 0)
+        controlsOnLeft = c.value(.controlsOnLeft, d.controlsOnLeft)
+        tapEdgesToTurn = c.value(.tapEdgesToTurn, d.tapEdgesToTurn)
+        slideshowActions = c.value(.slideshowActions, d.slideshowActions)
+    }
+}
+
 /// Everything the user configures. One file, `settings.json`.
 public struct RotatoSettings: Codable, Hashable, Sendable {
     public var setupDone: Bool = false
@@ -113,6 +145,9 @@ public struct RotatoSettings: Codable, Hashable, Sendable {
     /// NSFW-tagged wallpapers never go to the lock screen.
     public var nsfwHomeOnly: Bool = false
     public var globalBlacklist: [String] = []
+    /// While any tag is Never, sources whose posts carry no tags (Wallhaven, Reddit, photo
+    /// sources) sit out of Discover, Fill and Daily Pick, since a Never tag can't be checked there.
+    public var strictNeverSources: Bool = true
 
     // Discover
     public var filters = DiscoverFilters()
@@ -121,6 +156,10 @@ public struct RotatoSettings: Codable, Hashable, Sendable {
     public var forYouEnabled: Bool = true
     public var pinnedSearches: [String] = []
     public var discoverHintSeen: Bool = false
+    public var viewer = ViewerSettings()
+    /// Bundled plugins this install has already offered, so new ones arrive with an update once
+    /// and ones the user removed stay removed.
+    public var knownBundledPlugins: [String] = []
 
     /// Name of the user's Shortcuts shortcut that Rotato runs for "Set now".
     public var shortcutName: String = "Rotato"
@@ -141,8 +180,8 @@ public struct RotatoSettings: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case setupDone, shuffleMode, wallpaperFit, wallpaperEffects, videoPreviewMode, autoPause, matchTimeOfDay, themeMode
-        case nsfwMode, nsfwHidden, nsfwBlurEnabled, nsfwHomeOnly, globalBlacklist
-        case filters, discoverBatchSize, discoverDataSaver, forYouEnabled, pinnedSearches, discoverHintSeen
+        case nsfwMode, nsfwHidden, nsfwBlurEnabled, nsfwHomeOnly, globalBlacklist, strictNeverSources
+        case filters, discoverBatchSize, discoverDataSaver, forYouEnabled, pinnedSearches, discoverHintSeen, viewer, knownBundledPlugins
         case shortcutName, saveToListId, stealthCollectionId, stealthActive
     }
 
@@ -162,12 +201,15 @@ public struct RotatoSettings: Codable, Hashable, Sendable {
         nsfwBlurEnabled = c.value(.nsfwBlurEnabled, d.nsfwBlurEnabled)
         nsfwHomeOnly = c.value(.nsfwHomeOnly, d.nsfwHomeOnly)
         globalBlacklist = c.value(.globalBlacklist, d.globalBlacklist)
+        strictNeverSources = c.value(.strictNeverSources, d.strictNeverSources)
         filters = c.value(.filters, d.filters)
         discoverBatchSize = c.value(.discoverBatchSize, d.discoverBatchSize)
         discoverDataSaver = c.value(.discoverDataSaver, d.discoverDataSaver)
         forYouEnabled = c.value(.forYouEnabled, d.forYouEnabled)
         pinnedSearches = c.value(.pinnedSearches, d.pinnedSearches)
         discoverHintSeen = c.value(.discoverHintSeen, d.discoverHintSeen)
+        viewer = c.value(.viewer, d.viewer)
+        knownBundledPlugins = c.value(.knownBundledPlugins, d.knownBundledPlugins)
         shortcutName = c.value(.shortcutName, d.shortcutName)
         saveToListId = c.value(.saveToListId, d.saveToListId)
         stealthCollectionId = c.value(.stealthCollectionId, d.stealthCollectionId)
