@@ -1636,6 +1636,8 @@ private fun WallpaperDetailOverlay(
     var slidePlaying by remember { mutableStateOf(true) }
     var showSlideSettings by remember { mutableStateOf(false) }
     val slideProgress = remember { Animatable(0f) }
+    // On a video the slideshow waits for it to play all the way through; this is how far it is.
+    var videoProgress by remember { mutableFloatStateOf(0f) }
 
     // Guard: if all items are removed (last image blocked/skipped), close the overlay cleanly.
     if (items.isEmpty()) {
@@ -1662,6 +1664,9 @@ private fun WallpaperDetailOverlay(
     // so the viewer doesn't dead-end at "65 / 65". Re-evaluated as items arrive, so a page that
     // lands while the user is already on the last image keeps the chain going.
     val latestItems by rememberUpdatedState(items)
+    // The slideshow is moving on by itself (timer for pictures, end of playback for videos).
+    val slideTimerActive = slideshow && slidePlaying && viewerSettings.slideshowIntervalSecs > 0 &&
+        !zoom.zoomed && !showInfoExpanded && !saveMenu && !showTryOn && !showSlideSettings && tagActionTag == null
     LaunchedEffect(Unit) {
         snapshotFlow { pagerState.currentPage >= latestItems.size - 5 }
             .collect { nearEnd -> if (nearEnd) onLoadMore() }
@@ -1840,6 +1845,14 @@ private fun WallpaperDetailOverlay(
                             if (it) chromeHiddenByTap = false
                         },
                         controlsActivity = barTouch,
+                    // Slideshow: a video moves on only once it has played all the way through
+                    // (holding for 2× still works and gets there sooner).
+                    onPlayedThrough = {
+                        if (slideTimerActive && page + 1 < latestItems.size) {
+                            coroutineScope.launch { pagerState.animateScrollToPage(page + 1) }
+                        }
+                    },
+                    onProgress = { videoProgress = it },
                     posterUrl = item.thumbUrl.ifBlank { item.sampleUrl }.takeUnless { it.isBlank() || MediaType.isVideoUrl(it) },
                 )
             } else if (item.isVideo) {
@@ -2077,11 +2090,13 @@ private fun WallpaperDetailOverlay(
         }
 
         // Slideshow: the thumb cluster in the bottom corner, the timer, and the screen kept awake.
-        val slideTimerOn = slideshow && slidePlaying && viewerSettings.slideshowIntervalSecs > 0 &&
-            !zoomed && !showInfoExpanded && !saveMenu && !showTryOn && !showSlideSettings && tagActionTag == null
+        val slideTimerOn = slideTimerActive
         LaunchedEffect(slideTimerOn, pagerState.settledPage, viewerSettings.slideshowIntervalSecs, items.size) {
             slideProgress.snapTo(0f)
+            videoProgress = 0f
             if (!slideTimerOn) return@LaunchedEffect
+            // Videos aren't timed: the player moves on when one has played through.
+            if (items.getOrNull(pagerState.settledPage)?.isVideo == true) return@LaunchedEffect
             // At the end of what's loaded this waits; more arriving (items.size) starts it again.
             val next = pagerState.settledPage + 1
             if (next >= items.size) return@LaunchedEffect
@@ -2106,7 +2121,7 @@ private fun WallpaperDetailOverlay(
                 SlideshowControls(
                     settings = viewerSettings,
                     playing = slidePlaying,
-                    progress = { slideProgress.value },
+                    progress = { if (wallpaper.isVideo) videoProgress else slideProgress.value },
                     saved = saved,
                     onPrev = {
                         val target = pagerState.currentPage - 1
