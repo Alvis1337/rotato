@@ -994,6 +994,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     malPrefs.setFilterMinScore(malObj.optInt("filterMinScore", 0))
                 }
 
+                // Tag tiers, blacklist, blocked images and profiles (backups from either app).
+                com.chrisalvis.rotato.data.restoreTasteFromBackup(getApplication(), json)
+
                 // Restore installed plugin manifests
                 val pluginsArr2 = json.optJSONArray("installedPlugins")
                 if (pluginsArr2 != null) {

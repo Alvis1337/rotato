@@ -32,6 +32,12 @@ suspend fun buildBackupJson(context: Context): String {
     val collectionLists = localLists.lists.first()
     val collectionWallpapers = localLists.allWallpapers.first()
     val installedPlugins = pluginRepository.installedManifests.first()
+    val taste = TastePreferences(context)
+    val sfwTiers = taste.sfwTagTiers.first()
+    val nsfwTiers = taste.nsfwTagTiers.first()
+    val profiles = taste.interestProfiles.first()
+    val blacklist = preferences.globalBlacklist.first()
+    val blockedUrls = preferences.blockedUrls.first()
 
     val sourcesArr = JSONArray().also { arr ->
         sources.forEach { s ->
@@ -135,6 +141,15 @@ suspend fun buildBackupJson(context: Context): String {
         put("installedPlugins", JSONArray().also { arr ->
             installedPlugins.forEach { m -> arr.put(m.toJson()) }
         })
+        // Tag tiers (Never included), the blacklist, blocked images and profiles. The iPhone app
+        // reads and writes the same section, so taste moves between phones.
+        put("taste", JSONObject().apply {
+            put("sfwTagTiers", JSONObject().also { o -> sfwTiers.forEach { (k, v) -> o.put(k, v.name) } })
+            put("nsfwTagTiers", JSONObject().also { o -> nsfwTiers.forEach { (k, v) -> o.put(k, v.name) } })
+            put("globalBlacklist", JSONArray(blacklist.toList()))
+            put("blockedUrls", JSONArray(blockedUrls.toList()))
+            put("interestProfiles", JSONArray().also { arr -> profiles.forEach { arr.put(it.toJson()) } })
+        })
     }.toString(2)
 }
 
@@ -156,4 +171,39 @@ fun LocalList.withBackupSettings(o: JSONObject): LocalList {
         smartRule = rule ?: smartRule,
         rotationIntervalMinutes = if (o.has("rotationIntervalMinutes")) o.optInt("rotationIntervalMinutes") else rotationIntervalMinutes,
     )
+}
+
+/**
+ * Merges a backup's "taste" section into this phone: tiers from the backup win for the tags it
+ * names, blacklisted tags and blocked images are added, and profiles not here yet are added.
+ * Backups without the section (older ones) leave taste as it is.
+ */
+suspend fun restoreTasteFromBackup(context: Context, root: JSONObject) {
+    val o = root.optJSONObject("taste") ?: return
+    val taste = TastePreferences(context)
+    val prefs = RotatoPreferences(context)
+    fun tiers(key: String, nsfw: Boolean): List<Triple<String, TagTier, Boolean>> {
+        val obj = o.optJSONObject(key) ?: return emptyList()
+        return obj.keys().asSequence().mapNotNull { k ->
+            val tier = runCatching { TagTier.valueOf(obj.optString(k).uppercase()) }.getOrNull() ?: return@mapNotNull null
+            if (k.isBlank()) null else Triple(k, tier, nsfw)
+        }.toList()
+    }
+    (tiers("sfwTagTiers", false) + tiers("nsfwTagTiers", true)).forEach { (tag, tier, nsfw) ->
+        taste.setTagTier(tag, tier, nsfw)
+    }
+    o.optJSONArray("globalBlacklist")?.let { arr ->
+        val add = (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotBlank() }
+        if (add.isNotEmpty()) prefs.setGlobalBlacklist(prefs.globalBlacklist.first() + add)
+    }
+    o.optJSONArray("blockedUrls")?.let { arr ->
+        (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.forEach { prefs.blockUrl(it) }
+    }
+    o.optJSONArray("interestProfiles")?.let { arr ->
+        val have = taste.interestProfiles.first().map { it.id }.toSet()
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i)?.let { runCatching { InterestProfile.fromJson(it) }.getOrNull() } ?: continue
+            if (p.name.isNotBlank() && p.id !in have) taste.saveProfile(p)
+        }
+    }
 }
