@@ -81,8 +81,9 @@ class FillHelper(private val context: Context) {
         return added
     }
 
-    /** Builds the tag query for a MAL-managed collection. */
-    fun buildMalQuery(config: MalCollectionConfig): String = config.booruQuery
+    /** Builds the tag query for a MAL-managed collection: its series tag, whatever MAL calls the show. */
+    suspend fun buildMalQuery(config: MalCollectionConfig): String =
+        AnimeTagResolver.managedQuery(MalPreferences(context), config)
 
     /** Runs auto-refill on all MAL-managed rotation collections that are below [minCount]. */
     suspend fun autoRefillLowCollections(minCount: Int) {

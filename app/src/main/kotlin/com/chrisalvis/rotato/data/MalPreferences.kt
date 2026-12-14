@@ -26,6 +26,8 @@ data class MalAnimeEntry(
     val status: String = "",
     val year: Int = 0,
     val mediaType: String = "",
+    /** MAL's Japanese title (kanji/kana, e.g. "進撃の巨人"); blank on lists saved before it was kept. */
+    val japaneseTitle: String = "",
 ) {
     /** The name people know it by: English when MAL has one. */
     val displayTitle: String get() = englishTitle.ifBlank { title }
@@ -55,6 +57,8 @@ class MalPreferences(private val context: Context) {
         /** Legacy key — plain title array written by earlier builds; read-only for migration. */
         private val MAL_ANIME_LIST_JSON_LEGACY = stringPreferencesKey("mal_anime_list_json")
         val MAL_CODE_VERIFIER = stringPreferencesKey("mal_code_verifier")
+        /** JSON object: MAL title → the series tag image sites use for it ("" = none found). */
+        private val MAL_SERIES_TAGS_JSON = stringPreferencesKey("mal_series_tags_json")
         /** JSON array of status strings, e.g. ["completed","watching"] */
         val MAL_FILTER_STATUSES = stringPreferencesKey("mal_filter_statuses")
         val MAL_FILTER_MIN_SCORE = intPreferencesKey("mal_filter_min_score")
@@ -119,14 +123,41 @@ class MalPreferences(private val context: Context) {
                         status = obj.optString("status"),
                         year = obj.optInt("year"),
                         mediaType = obj.optString("type"),
+                        japaneseTitle = obj.optString("ja"),
                     )
                 }
             }.getOrDefault(emptyList())
         }
 
+    /** Shows that pass the current min-score preference — what Discover's MAL feed draws from. */
+    val filteredEntries: Flow<List<MalAnimeEntry>> = combine(animeEntries, filterMinScore) { entries, minScore ->
+        entries.filter { it.score >= minScore || minScore == 0 }
+    }
+
     /** Titles pre-filtered by the current min-score preference — used by BrainrotViewModel. */
-    val animeList: Flow<List<String>> = combine(animeEntries, filterMinScore) { entries, minScore ->
-        entries.filter { it.score >= minScore || minScore == 0 }.map { it.title }
+    val animeList: Flow<List<String>> = filteredEntries.map { list -> list.map { it.title } }
+
+    /**
+     * Series tags already worked out for MAL shows, by MAL title. A show's English, romaji and
+     * Japanese names are looked up once (see [AnimeTagResolver.resolveSeriesTag]); "" means
+     * nothing was found and the cleaned title is searched instead.
+     */
+    val seriesTags: Flow<Map<String, String>> = context.dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
+            runCatching {
+                val obj = JSONObject(prefs[MAL_SERIES_TAGS_JSON] ?: "{}")
+                buildMap { obj.keys().forEach { k -> put(k, obj.optString(k)) } }
+            }.getOrDefault(emptyMap())
+        }
+
+    suspend fun putSeriesTags(found: Map<String, String>) {
+        if (found.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val obj = runCatching { JSONObject(prefs[MAL_SERIES_TAGS_JSON] ?: "{}") }.getOrDefault(JSONObject())
+            found.forEach { (title, tag) -> obj.put(title, tag) }
+            prefs[MAL_SERIES_TAGS_JSON] = obj.toString()
+        }
     }
 
     val isLoggedIn: Flow<Boolean> = accessToken.map { it.isNotBlank() }
@@ -169,6 +200,7 @@ class MalPreferences(private val context: Context) {
                     .put("status", entry.status)
                     .put("year", entry.year)
                     .put("type", entry.mediaType)
+                    .put("ja", entry.japaneseTitle)
             )
         }
         context.dataStore.edit { it[MAL_ANIME_ENTRIES_JSON] = arr.toString() }
@@ -196,6 +228,7 @@ class MalPreferences(private val context: Context) {
             prefs.remove(MAL_REFRESH_TOKEN)
             prefs.remove(MAL_USERNAME)
             prefs.remove(MAL_ANIME_ENTRIES_JSON)
+            prefs.remove(MAL_SERIES_TAGS_JSON)
             prefs.remove(MAL_CODE_VERIFIER)
         }
     }

@@ -34,6 +34,7 @@ import com.chrisalvis.rotato.data.TastePreferences
 import com.chrisalvis.rotato.data.WallpaperHistoryItem
 import com.chrisalvis.rotato.data.WallpaperTarget
 import com.chrisalvis.rotato.data.normalizeTag
+import com.chrisalvis.rotato.data.AnimeTagResolver
 import com.chrisalvis.rotato.data.plugins.PluginEntitlement
 import com.chrisalvis.rotato.data.plugins.PluginExecutor
 import com.chrisalvis.rotato.data.plugins.PluginManifest
@@ -770,8 +771,13 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         tierBoostTags: Set<String> = emptySet(),
         trackCoverage: Boolean = false,
     ): List<DiscoverRequest> {
+        // MAL shows are searched by the series tag sites use, worked out from their English,
+        // romaji and Japanese names (MAL's own title, "Shingeki no Kyojin: The Final Season",
+        // matched no tag). A sample is drawn per feed session; each source picks from it.
         val malTitles = if (explicitQuery.isBlank() && filters.useMalFilter) {
-            malPrefs.animeList.first()
+            val drawn = malPrefs.filteredEntries.first().shuffled().take(MAL_DRAW)
+            if (drawn.isEmpty()) emptyList()
+            else AnimeTagResolver.queriesFor(malPrefs, drawn).values.filter { it.isNotBlank() }.distinct()
         } else {
             emptyList()
         }
@@ -837,6 +843,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         /** How hard taste pulls a batch's order: one standard deviation above average ≈ e times as likely to lead. */
         const val TASTE_PULL = 1.0
         const val STRICT_SKIP_REASON = "can't be checked for Never tags"
+        /** MAL shows drawn per feed session; each source searches up to 5 of them. */
+        const val MAL_DRAW = 10
         /** API families whose sites carry video posts. */
         val VIDEO_PROTOCOLS = setOf(Protocol.GELBOORU, Protocol.DANBOORU, Protocol.REDDIT)
     }

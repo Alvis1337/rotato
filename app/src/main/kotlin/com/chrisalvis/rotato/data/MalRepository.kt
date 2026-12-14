@@ -177,6 +177,7 @@ class MalRepository(private val context: Context) {
                                 status = listStatus?.optString("status").orEmpty().ifBlank { status },
                                 year = node.optJSONObject("start_season")?.optInt("year") ?: 0,
                                 mediaType = node.optString("media_type"),
+                                japaneseTitle = alt?.optString("ja").orEmpty(),
                             )
                         )
                     }

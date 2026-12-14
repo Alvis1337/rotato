@@ -217,7 +217,10 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val existing = _allLists.value.map { it.name.lowercase() }.toSet()
             entries.filter { it.displayTitle.lowercase() !in existing }.forEach { entry ->
-                val tag = com.chrisalvis.rotato.data.AnimeTagResolver.seriesTags(entry).firstOrNull()?.name
+                // English, romaji and Japanese names are all tried; the cleaned romaji title otherwise.
+                val tag = com.chrisalvis.rotato.data.AnimeTagResolver.queriesFor(malPrefs, listOf(entry), waitMs = 10_000)[entry.title]
+                    // Not resolved yet: save no query, so each fill looks the tag up again.
+                    ?.takeIf { it != com.chrisalvis.rotato.data.AnimeTagResolver.fallbackQuery(entry) }
                 createMalCollection(
                     name = entry.displayTitle,
                     animeTitle = entry.title,
@@ -733,7 +736,8 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun buildManagedMalQuery(config: MalCollectionConfig): String = config.booruQuery
+    private suspend fun buildManagedMalQuery(config: MalCollectionConfig): String =
+        com.chrisalvis.rotato.data.AnimeTagResolver.managedQuery(malPrefs, config)
 
     private suspend fun fillCollectionFromSources(
         list: LocalList,

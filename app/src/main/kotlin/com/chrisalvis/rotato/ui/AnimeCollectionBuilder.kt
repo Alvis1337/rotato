@@ -253,7 +253,7 @@ internal fun AnimeCollectionBuilder(
                                         AnimeCollectionDraft(
                                             name = name.trim(),
                                             animeTitle = entry.title,
-                                            seriesTag = seriesTag.ifBlank { AnimeTagResolver.candidateQueries(entry).firstOrNull().orEmpty() },
+                                            seriesTag = seriesTag.ifBlank { AnimeTagResolver.fallbackQuery(entry) },
                                             characterTags = characters.toList(),
                                             matchAny = characters.size > 1 && !together,
                                             fillCount = fillCount,
@@ -339,7 +339,8 @@ private fun PickShowStep(
         entries
             .filter { status == null || it.status == status }
             .filter { e ->
-                q.isBlank() || e.displayTitle.contains(q, true) || e.title.contains(q, true) || e.synonyms.any { it.contains(q, true) }
+                q.isBlank() || e.displayTitle.contains(q, true) || e.title.contains(q, true) ||
+                    e.japaneseTitle.contains(q, true) || e.synonyms.any { it.contains(q, true) }
             }
             .let { list ->
                 when (sort) {
@@ -570,7 +571,7 @@ private fun LookStep(
     var showCustom by remember { mutableStateOf(false) }
     var characterSearch by remember { mutableStateOf("") }
     var characterResults by remember { mutableStateOf<List<TagMatch>>(emptyList()) }
-    val fallback = remember(entry.title) { AnimeTagResolver.candidateQueries(entry).firstOrNull().orEmpty() }
+    val fallback = remember(entry.title) { AnimeTagResolver.fallbackQuery(entry) }
 
     LaunchedEffect(entry.title) {
         val found = AnimeTagResolver.seriesTags(entry)
