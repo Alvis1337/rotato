@@ -285,6 +285,10 @@ fun VideoPlayerView(
     onControlsVisibleChange: ((Boolean) -> Unit)? = null,
     /** Bumped by the caller when its own chrome is touched; restarts the auto-hide countdown. */
     controlsActivity: Int = 0,
+    /** Called each time the video reaches its end (it loops), e.g. for a slideshow to move on. */
+    onPlayedThrough: (() -> Unit)? = null,
+    /** How far through the video playback is, 0 to 1, updated a few times a second (needs [showSeekBar] or [progressLine]). */
+    onProgress: ((Float) -> Unit)? = null,
 ) {
     val managed = onControlsVisibleChange != null
     val showControls = !managed || controlsVisible
@@ -397,8 +401,13 @@ fun VideoPlayerView(
         videoShown = true
     }
 
+    val playedThrough by androidx.compose.runtime.rememberUpdatedState(onPlayedThrough)
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // The single item looping back to the start is the end of one full play.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) playedThrough?.invoke()
+            }
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
@@ -421,10 +430,13 @@ fun VideoPlayerView(
         }
     }
 
+    val progressCallback by androidx.compose.runtime.rememberUpdatedState(onProgress)
     if (showSeekBar || progressLine) {
         LaunchedEffect(exoPlayer) {
             while (true) {
                 if (!userSeeking) positionMs = exoPlayer.currentPosition
+                val total = exoPlayer.duration
+                if (total > 0) progressCallback?.invoke((exoPlayer.currentPosition.toFloat() / total).coerceIn(0f, 1f))
                 delay(250)
             }
         }
