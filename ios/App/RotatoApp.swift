@@ -24,6 +24,7 @@ struct RotatoApp: App {
         // Daily Pick: find the day's wallpaper in the background, then schedule tomorrow's.
         .backgroundTask(.appRefresh(DailyPickScheduler.taskId)) {
             await AppModel.shared.refreshDailyPick()
+            AutoBackup.runIfDue()
             DailyPickScheduler.schedule()
         }
     }
@@ -75,7 +76,12 @@ private struct AppShell: View {
                     WidgetCenter.shared.reloadAllTimelines()
                     DailyPickScheduler.schedule()
                 }
-                if phase == .active { Task { await model.refreshDailyPick() } }
+                if phase == .active {
+                    Task {
+                        await model.refreshDailyPick()
+                        await model.becameActive()
+                    }
+                }
             }
     }
 }

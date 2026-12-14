@@ -66,24 +66,28 @@ public struct WallpaperCollection: Codable, Hashable, Identifiable, Sendable {
     public var lastRotationMs: Int64
     /// NSFW blur is skipped for everything in this collection.
     public var blurExempt: Bool
+    /// Non-nil for collections that follow a MyAnimeList show and refill from it.
+    public var malConfig: MalCollectionConfig?
 
     public init(
         id: String = UUID().uuidString.lowercased(), name: String, createdAt: Int64 = nowMillis(),
         useAsRotation: Bool = false, rotationTarget: ScreenRotationTarget = .BOTH, isLocked: Bool = false,
         coverUrl: String = "", smartRule: SmartRule? = nil, rotationIntervalMinutes: Int? = nil,
-        lastRotationMs: Int64 = 0, blurExempt: Bool = false
+        lastRotationMs: Int64 = 0, blurExempt: Bool = false, malConfig: MalCollectionConfig? = nil
     ) {
         self.id = id; self.name = name; self.createdAt = createdAt; self.useAsRotation = useAsRotation
         self.rotationTarget = rotationTarget; self.isLocked = isLocked; self.coverUrl = coverUrl
         self.smartRule = smartRule; self.rotationIntervalMinutes = rotationIntervalMinutes
-        self.lastRotationMs = lastRotationMs; self.blurExempt = blurExempt
+        self.lastRotationMs = lastRotationMs; self.blurExempt = blurExempt; self.malConfig = malConfig
     }
+
+    public var isMalManaged: Bool { !(malConfig?.animeTitle.isBlank ?? true) }
 
     public var isSmartCollection: Bool { smartRule.map { !$0.isEmpty } ?? false }
 
     enum CodingKeys: String, CodingKey {
         case id, name, createdAt, useAsRotation, rotationTarget, isLocked, coverUrl, smartRule
-        case rotationIntervalMinutes, lastRotationMs, blurExempt
+        case rotationIntervalMinutes, lastRotationMs, blurExempt, malConfig
     }
 
     public init(from decoder: Decoder) throws {
@@ -99,6 +103,7 @@ public struct WallpaperCollection: Codable, Hashable, Identifiable, Sendable {
         rotationIntervalMinutes = c.optionalValue(.rotationIntervalMinutes)
         lastRotationMs = c.value(.lastRotationMs, 0)
         blurExempt = c.value(.blurExempt, false)
+        malConfig = (c.optionalValue(.malConfig) as MalCollectionConfig?).flatMap { $0.animeTitle.isBlank ? nil : $0 }
     }
 }
 

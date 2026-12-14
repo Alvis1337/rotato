@@ -44,7 +44,8 @@ public struct RotationEngine: Sendable {
     }
 
     /// Picks (and records) the next wallpaper for `screen`. `automatic` runs respect auto-pause.
-    public func next(for screen: WallpaperScreen, automatic: Bool = true, now: Date = Date()) throws -> RotationPick {
+    /// `override` (weather, place or an artist's collection) takes over the pool when it has images.
+    public func next(for screen: WallpaperScreen, automatic: Bool = true, now: Date = Date(), override: Set<String>? = nil) throws -> RotationPick {
         let settings = db.read(DataFiles.settings)
         var state = db.read(DataFiles.state)
         let lists = db.read(DataFiles.collections)
@@ -60,7 +61,7 @@ public struct RotationEngine: Sendable {
             return RotationPick(file: f, entry: pool.entry(for: f, in: entries), isNsfw: state.nsfwFileNames.contains(f.lastPathComponent), paused: true)
         }
 
-        let candidates = candidatePool(for: screen, settings: settings, state: state, lists: lists, entries: entries, files: files, nowMs: nowMs)
+        let candidates = candidatePool(for: screen, settings: settings, state: state, lists: lists, entries: entries, files: files, nowMs: nowMs, override: override)
         guard !candidates.isEmpty else {
             db.update(DataFiles.state) { $0.addError(RotationError(.POOL_EMPTY, "Rotation ran but the library pool is empty — add photos or link a collection")) }
             throw RotationFailure.poolEmpty
@@ -105,7 +106,7 @@ public struct RotationEngine: Sendable {
     /// Pool files allowed on `screen` right now.
     func candidatePool(
         for screen: WallpaperScreen, settings: RotatoSettings, state: RotatoState,
-        lists: [WallpaperCollection], entries: [CollectionEntry], files: [URL], nowMs: Int64
+        lists: [WallpaperCollection], entries: [CollectionEntry], files: [URL], nowMs: Int64, override: Set<String>? = nil
     ) -> [URL] {
         // Stealth mode: only the stealth collection, and never anything NSFW.
         if settings.stealthActive, !settings.stealthCollectionId.isEmpty {
@@ -113,6 +114,14 @@ public struct RotationEngine: Sendable {
                 .compactMap { pool.file(for: $0.source, sourceId: $0.sourceId, in: files) }
                 .filter { !state.nsfwFileNames.contains($0.lastPathComponent) }
             if !stealth.isEmpty { return stealth }
+        }
+        // Weather, place or now-playing rules pick a collection; with nothing downloaded for it yet
+        // the usual rotation carries on.
+        if let override, !override.isEmpty {
+            let chosen = entries.filter { override.contains($0.listId) && !$0.isVideo }
+                .compactMap { pool.file(for: $0.source, sourceId: $0.sourceId, in: files) }
+            let allowed = applyExclusions(chosen, screen: screen, settings: settings, state: state, lists: lists, entries: entries, files: files)
+            if !allowed.isEmpty { return allowed }
         }
         // A schedule in charge picks the collections; with nothing downloaded for them yet the
         // usual rotation carries on.

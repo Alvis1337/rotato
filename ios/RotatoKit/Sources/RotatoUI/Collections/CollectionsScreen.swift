@@ -16,6 +16,9 @@ public struct CollectionsScreen: View {
     @State private var filling: WallpaperCollection?
     @State private var addingPhotosTo: WallpaperCollection?
     @State private var photoPicks: [PhotosPickerItem] = []
+    @State private var buildingAnime = false
+    @State private var editingAnime: WallpaperCollection?
+    @State private var importing = false
 
     public init(onSearchDiscover: @escaping (String) -> Void = { _ in }) {
         self.onSearchDiscover = onSearchDiscover
@@ -54,10 +57,25 @@ public struct CollectionsScreen: View {
             }
             .toolbar {
                 ToolbarItem(placement: .trailingBar) {
-                    Button { creating = true } label: { Image(systemName: "plus") }
+                    Menu {
+                        Button { creating = true } label: { Label("New collection", systemImage: "plus") }
+                        Button { buildingAnime = true } label: { Label("New anime collection", systemImage: "sparkles.tv") }
+                        Button { importing = true } label: { Label("Import a collection", systemImage: "square.and.arrow.down") }
+                        if model.collections.contains(where: \.isMalManaged) {
+                            Button { Task { await model.syncAnimeCollections() } } label: {
+                                Label("Refresh anime collections", systemImage: "arrow.clockwise")
+                            }
+                        }
+                    } label: { Image(systemName: "plus") }
                 }
             }
             .sheet(isPresented: $creating) { NewCollectionSheet() }
+            .sheet(isPresented: $buildingAnime) { AnimeCollectionBuilder(existing: nil) }
+            .sheet(item: $editingAnime) { c in AnimeCollectionBuilder(existing: c) }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+                guard case .success(let url) = result else { return }
+                model.importFile(url)
+            }
             .sheet(item: $editingSettings) { c in CollectionSettingsSheet(collectionId: c.id) }
             .sheet(item: $filling) { c in
                 FillSheet(collection: c) { tags, count, pluginId, instanceId in
@@ -136,7 +154,8 @@ public struct CollectionsScreen: View {
             onFill: { filling = list },
             onRename: { renaming = list },
             onMerge: { merging = list },
-            onDelete: { deleting = list }
+            onDelete: { deleting = list },
+            onEditAnime: { editingAnime = list }
         )
     }
 }

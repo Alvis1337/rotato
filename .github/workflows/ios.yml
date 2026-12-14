@@ -54,6 +54,10 @@ jobs:
           xcodegen
 
       - name: Build unsigned archive
+        env:
+          # The same MyAnimeList app as the Android build; empty on forks (users can enter their own).
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
+          MAL_CLIENT_SECRET: ${{ secrets.MAL_CLIENT_SECRET }}
         run: |
           set -o pipefail
           mkdir -p build
@@ -64,6 +68,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath build/Rotato.xcarchive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MAL_CLIENT_ID="$MAL_CLIENT_ID" MAL_CLIENT_SECRET="$MAL_CLIENT_SECRET" \
             | tee build/xcodebuild.log | grep -E "error:|warning: .*Rotato|\*\* ARCHIVE" || true
           test -d build/Rotato.xcarchive/Products/Applications/Rotato.app
 

@@ -1,5 +1,19 @@
+import CoreTransferable
 import RotatoKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// A collection as a shareable file, made only when the share sheet asks for it.
+struct SharedCollectionFile: Transferable {
+    let listId: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .json) { item in
+            guard let url = try BackupService.shareCollection(item.listId) else { throw CocoaError(.fileNoSuchFile) }
+            return SentTransferredFile(url)
+        }
+    }
+}
 
 extension AppModel {
     /// Fills a collection from the enabled sources off the main thread. Returns the new entry
@@ -45,11 +59,26 @@ struct CollectionMenu: View {
     var onRename: () -> Void
     var onMerge: () -> Void
     var onDelete: () -> Void
+    /// Opens the anime builder for a collection that follows a MyAnimeList show.
+    var onEditAnime: (() -> Void)? = nil
 
     var body: some View {
         let c = collection
         Button(action: onAddPhotos) { Label("Add from device", systemImage: "photo.badge.plus") }
         Button(action: onFill) { Label("Fill from sources", systemImage: "arrow.down.circle") }
+        if c.isMalManaged {
+            Button { Task { await model.refreshAnimeCollection(c) } } label: {
+                Label("Refresh from MyAnimeList", systemImage: "arrow.clockwise")
+            }
+            if let onEditAnime {
+                Button(action: onEditAnime) { Label("Anime settings…", systemImage: "sparkles.tv") }
+            }
+        }
+        if model.entries(in: c.id).contains(where: { !$0.isDeviceImage }) {
+            ShareLink(item: SharedCollectionFile(listId: c.id), preview: SharePreview("\(c.name) (Rotato collection)")) {
+                Label("Share as file", systemImage: "square.and.arrow.up")
+            }
+        }
         Divider()
         Picker("Screens", selection: Binding(
             get: { c.rotationTarget },

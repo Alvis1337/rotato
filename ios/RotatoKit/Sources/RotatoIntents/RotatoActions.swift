@@ -123,3 +123,28 @@ public struct BlockCurrentWallpaperIntent: AppIntent {
         return .result(dialog: "Blocked. It won't come up again.")
     }
 }
+
+/// Tells Rotato where the phone is, for place rules. iOS doesn't let apps read the Wi-Fi name,
+/// so a Shortcuts automation ("When I join Wi-Fi Home", "When I arrive at Work") runs this.
+public struct SetRotatoPlaceIntent: AppIntent {
+    public static let title: LocalizedStringResource = "Set Rotato Place"
+    public static let description = IntentDescription(
+        "Tells Rotato where you are, so the place rule for it picks the collection. Use \"Elsewhere\" when you leave.",
+        categoryName: "Rotation"
+    )
+
+    @Parameter(title: "Place", default: "Home")
+    public var place: String
+
+    public static var parameterSummary: some ParameterSummary { Summary("Rotato place is \(\.$place)") }
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        PlaceRules.setCurrentPlace(place)
+        let state = RotatoDatabase.shared.read(DataFiles.contextRules)
+        let list = PlaceRules.target(state).flatMap { id in RotatoDatabase.shared.read(DataFiles.collections).first { $0.id == id }?.name }
+        if !state.placeEnabled { return .result(dialog: "Noted. Turn on place rules in Rotato to use it.") }
+        return .result(dialog: list.map { "Rotating from \($0) here." } ?? "Noted. No rule for \(place), so rotation stays as it is.")
+    }
+}

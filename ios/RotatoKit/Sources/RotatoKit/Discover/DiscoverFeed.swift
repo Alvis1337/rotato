@@ -18,6 +18,20 @@ public struct SourceHealth: Sendable, Hashable, Identifiable {
     public var lastSuccess: Date?
 }
 
+/// What one source did for the current search: how many posts it returned, or why it sat out.
+public struct SourceCoverage: Sendable, Hashable, Identifiable {
+    public var id: String { name }
+    public let name: String
+    public var found = 0
+    public var skipped: String?
+    public var asked = false
+
+    public var label: String {
+        if let skipped { return "\(name): \(skipped)" }
+        return asked ? "\(name) \(found)" : "\(name)…"
+    }
+}
+
 /// Builds the Discover feed (BrainrotViewModel.loadMore on Android):
 ///  1. Queries are computed once per session per source, so pages stay cached between loads.
 ///  2. Every (source, query) page is fetched in parallel into a shuffled cache.
@@ -57,6 +71,15 @@ public actor DiscoverFeed {
     /// "Include them anyway": untagged sources join this session despite strict mode.
     public private(set) var includeUntagged = false
     private var requestsStrict = false
+    /// Per-source results for the current search (empty for the general feed).
+    public private(set) var coverage: [SourceCoverage] = []
+    /// True while the general feed draws from the linked MyAnimeList.
+    public private(set) var malDriven = false
+    static let strictSkipReason = "can't be checked for Never tags"
+    /// MAL shows drawn per feed session; each source searches up to 5 of them.
+    static let malDraw = 10
+    /// API families whose sites carry video posts.
+    static let videoProtocols: Set<PluginProtocol> = [.GELBOORU, .DANBOORU, .REDDIT]
     /// Blocked tags in a shuffled order, kept while the set is unchanged, so each site gets a
     /// different slice of a long list over time but pages stay consistent.
     private var serverExcludeOrder: (Set<String>, [String]) = ([], [])
@@ -79,6 +102,7 @@ public actor DiscoverFeed {
         displayed = []
         consecutiveEmpty = 0
         hasItems = false
+        coverage = []
     }
 
     /// Lets sources without tags back in for this session even though strict mode is on.
@@ -110,7 +134,7 @@ public actor DiscoverFeed {
             : ContentBlocklist(tags: base.tags.union(profileExcludes), urls: base.urls, skipsUntaggedSources: base.skipsUntaggedSources)
         let strict = blocklist.skipsUntaggedSources && !includeUntagged
         if requests == nil || requestsStrict != strict {
-            requests = buildRequests(settings: settings, strict: strict)
+            requests = await buildRequests(settings: settings, strict: strict)
             requestsStrict = strict
             caches = [:]
         }
@@ -125,6 +149,8 @@ public actor DiscoverFeed {
         let demote = Set(tiers.filter { $0.value == .DISLIKE }.map(\.key))
         // Strict filters discard most of a page, so fetch more candidates per call.
         var f = settings.filters
+        // A feed drawn from the MAL list stays on anime art on general sites.
+        if malDriven { f.animeOnly = true }
         if serverExcludeOrder.0 != blocklist.tags { serverExcludeOrder = (blocklist.tags, Array(blocklist.tags).shuffled()) }
         f.serverExcludeTags = serverExcludeOrder.1
         let fetchLimit = (f.aspectRatio != .ANY || f.minResolution != .ANY || f.videoOnly) ? 200 : 100
@@ -183,31 +209,83 @@ public actor DiscoverFeed {
 
     // MARK: Steps
 
-    func buildRequests(settings: RotatoSettings, strict: Bool = false) -> [Request] {
+    func buildRequests(settings: RotatoSettings, strict: Bool = false) async -> [Request] {
         let manifests = PluginCatalog(db: db).installed
         let nsfw = settings.effectiveNsfw
-        var skipped: [String] = []
-        let built: [Request] = SourcesRepository(db: db).sources.filter(\.enabled).compactMap { s in
-            guard let m = manifests.first(where: { $0.id.caseInsensitiveCompare(s.pluginId) == .orderedSame }) else { return nil }
-            if m.requiresCredentials && (s.apiKey.isBlank || (m.needsApiUser && s.apiUser.isBlank)) { return nil }
+        let f = settings.filters
+        // MAL shows are searched by the series tag sites use, worked out from their English,
+        // romaji and Japanese names. A sample is drawn per session; each source picks from it.
+        var malQueries: [String] = []
+        let mal = db.read(DataFiles.mal)
+        // The list is refreshed quietly now and then; this session uses what's saved.
+        if mal.isLinked { let db = db; Task.detached { await MALClient(db: db).refreshIfStale() } }
+        if query.isEmpty && f.useMalFilter {
+            let drawn = Array(mal.filteredEntries.shuffled().prefix(Self.malDraw))
+            if !drawn.isEmpty {
+                var seen = Set<String>()
+                malQueries = await AnimeTagResolver.queriesFor(drawn, db: db).values
+                    .filter { !$0.isEmpty && seen.insert($0).inserted }
+            }
+        }
+        malDriven = !malQueries.isEmpty
+        var skipped: [(String, String)] = []
+        var built: [Request] = []
+        for s in SourcesRepository(db: db).sources where s.enabled {
+            guard let m = manifests.first(where: { $0.id.caseInsensitiveCompare(s.pluginId) == .orderedSame }) else { continue }
+            let label = m.isMultiInstance && !s.instanceId.isEmpty ? "r/\(s.instanceId)" : m.name
+            if m.requiresCredentials && (s.apiKey.isBlank || (m.needsApiUser && s.apiUser.isBlank)) {
+                skipped.append((label, "needs its API key")); continue
+            }
             // Global NSFW is a ceiling: a source can opt out, never back in.
             let effective = nsfw && s.nsfwEnabled != false
-            guard PluginExecutor.canServe(m, nsfw: effective, source: s) else { return nil }
+            guard PluginExecutor.canServe(m, nsfw: effective, source: s) else {
+                skipped.append((label, effective ? "SFW only" : "NSFW only")); continue
+            }
             // Strict Never filtering: posts here carry no tags to check, so the source sits out.
-            if strict && !m.carriesTags {
-                skipped.append(m.isMultiInstance && !s.instanceId.isEmpty ? "r/\(s.instanceId)" : m.name)
-                return nil
-            }
-            var queries = [query.isEmpty ? s.tags.trimmingCharacters(in: .whitespaces) : query]
-            // Searches with more tags than a source allows would fail there, so skip it.
+            if strict && !m.carriesTags { skipped.append((label, Self.strictSkipReason)); continue }
+            // Videos only: sites that never carry video sit out.
+            if f.videoOnly && !Self.videoProtocols.contains(m.protocol) { skipped.append((label, "has no videos")); continue }
+            var queries = Self.queries(for: s, explicit: query, malQueries: malQueries)
+            // Over a site's tag limit, search the first tags it allows rather than leaving it out.
             if m.maxTagCount != Int.max {
-                queries = queries.filter { $0.split(whereSeparator: \.isWhitespace).count <= m.maxTagCount }
+                queries = Self.unique(queries.map { q in
+                    q.split(whereSeparator: \.isWhitespace).prefix(m.maxTagCount).joined(separator: " ")
+                })
             }
-            guard !queries.isEmpty else { return nil }
-            return Request(source: s, manifest: m, queries: queries, nsfw: effective)
+            // Boorus search their video tag in videos-only mode (Danbooru's free single tag stays the user's).
+            if f.videoOnly && m.protocol != .REDDIT {
+                queries = Self.unique(queries.map { q in
+                    m.protocol == .DANBOORU && !q.isEmpty ? q : "\(q) video".trimmingCharacters(in: .whitespaces)
+                })
+            }
+            guard !queries.isEmpty else { continue }
+            built.append(Request(source: s, manifest: m, queries: queries, nsfw: effective))
         }
-        strictSkipped = skipped
+        strictSkipped = Self.unique(skipped.filter { $0.1 == Self.strictSkipReason }.map(\.0))
+        coverage = query.isEmpty ? [] :
+            built.map { SourceCoverage(name: $0.source.instanceId.isEmpty || !$0.manifest.isMultiInstance ? $0.manifest.name : "r/\($0.source.instanceId)") }
+            + skipped.map { SourceCoverage(name: $0.0, skipped: $0.1) }
         return built
+    }
+
+    /// What a source searches. Commas (or "|") mean "any of": each part is its own search and
+    /// the results are mixed; spaces inside a part still mean "all of", as on the sites.
+    static func queries(for s: SourceConfig, explicit: String, malQueries: [String]) -> [String] {
+        if !explicit.isEmpty {
+            let parts = unique(explicit.split(whereSeparator: { $0 == "," || $0 == "|" })
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+            return parts.isEmpty ? [explicit] : parts
+        }
+        let own = s.tags.trimmingCharacters(in: .whitespaces)
+        if !own.isEmpty { return [own] }
+        // MAL shows drive the feed; "" keeps it from running dry on niche shows.
+        if !malQueries.isEmpty { return unique(malQueries.shuffled().prefix(5).map { $0 } + [""]) }
+        return [""]
+    }
+
+    static func unique(_ xs: [String]) -> [String] {
+        var seen = Set<String>()
+        return xs.filter { seen.insert($0).inserted }
     }
 
     private func cacheKey(_ s: SourceConfig, _ q: String) -> String { "\(s.pluginId):\(s.instanceId):\(q)" }
@@ -236,6 +314,11 @@ public actor DiscoverFeed {
         for (key, _, source, name) in jobs {
             let page = results[key] ?? []
             recordHealth(source, name: name, ok: !page.isEmpty)
+            let label = source.instanceId.isEmpty ? name : "r/\(source.instanceId)"
+            if let i = coverage.firstIndex(where: { $0.name == label && $0.skipped == nil }) {
+                coverage[i].found += page.count
+                coverage[i].asked = true
+            }
             if !page.isEmpty { caches[key] = page.shuffled() }
         }
         drainOrder = caches.keys.sorted().shuffled()

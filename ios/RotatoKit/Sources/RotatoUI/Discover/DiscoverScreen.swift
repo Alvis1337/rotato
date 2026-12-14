@@ -25,6 +25,16 @@ public struct DiscoverScreen: View {
                     VStack(alignment: .leading, spacing: 10) {
                         header.id("top")
                         sourceChips
+                        if !feed.query.isEmpty && !feed.coverage.isEmpty {
+                            // What each source found for this search, or why it sat out.
+                            Text(feed.coverage.map(\.label).joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                                .padding(.horizontal)
+                        } else if feed.query.isEmpty && feed.malDriven {
+                            Label("From your MyAnimeList", systemImage: "sparkles.tv")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .padding(.horizontal)
+                        }
                         if compact { squareGrid } else { masonry }
                         if feed.loadingMore { ProgressView().frame(maxWidth: .infinity).padding() }
                         if !feed.items.isEmpty && !feed.strictSkipped.isEmpty && !feed.includeUntagged {
@@ -320,7 +330,7 @@ public struct DiscoverScreen: View {
     private var feedSignature: String {
         let s = model.settings
         let sources = model.enabledSources.map { "\($0.id)|\($0.apiKey.isEmpty)|\($0.nsfwEnabled.map(String.init) ?? "-")|\($0.tags)" }
-        return "\(s.effectiveNsfw)|\(s.filters.minResolution)|\(s.filters.aspectRatio)|\(s.filters.videoOnly)|\(s.strictNeverSources)|\(sources.sorted())"
+        return "\(s.effectiveNsfw)|\(s.filters.minResolution)|\(s.filters.aspectRatio)|\(s.filters.videoOnly)|\(s.strictNeverSources)|\(s.filters.useMalFilter)|\(model.mal.isLinked && !model.mal.entries.isEmpty)|\(model.mal.filterMinScore)|\(sources.sorted())"
     }
 
     private var suggestions: [String] {
@@ -463,6 +473,14 @@ struct DiscoverSheet: View {
                         Text("Show only video posts").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if model.mal.isLinked {
+                    Toggle(isOn: settingBinding(model, \.filters.useMalFilter)) {
+                        VStack(alignment: .leading) {
+                            Text("Use my MyAnimeList")
+                            Text("The feed searches shows from your list").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Toggle(isOn: settingBinding(model, \.strictNeverSources)) {
                     VStack(alignment: .leading) {
                         Text("Strict Never filtering")
@@ -532,7 +550,7 @@ struct DiscoverSearchSheet: View {
                         }
                     }
                 } footer: {
-                    Text("Use the sites' tag spelling. Separate tags with spaces; -tag excludes.")
+                    Text("Use the sites' tag spelling. Spaces mean all of the tags, commas mean any of them (cat_ears, fox_ears); -tag excludes.")
                 }
                 if !model.settings.pinnedSearches.isEmpty {
                     Section("Pinned") {

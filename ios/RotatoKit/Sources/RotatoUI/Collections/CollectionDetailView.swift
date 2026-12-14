@@ -27,6 +27,7 @@ struct CollectionDetailView: View {
     @State private var lastFill: Set<String> = []
     @State private var moveMode: MoveMode?
     @State private var showSettings = false
+    @State private var editingAnime = false
     @State private var confirmRemove = false
 
     enum MoveMode: String, Identifiable { case move, copy; var id: String { rawValue } }
@@ -79,6 +80,7 @@ struct CollectionDetailView: View {
             }
         }
         .sheet(isPresented: $showSettings) { CollectionSettingsSheet(collectionId: c.id) }
+        .sheet(isPresented: $editingAnime) { AnimeCollectionBuilder(existing: c) }
         .sheet(item: $moveMode) { mode in
             CollectionPicker(title: mode == .move ? "Move to…" : "Copy to…", excluding: [c.id]) { target in
                 let n = mode == .move ? model.collectionsRepo.move(entryIds: selection, to: target.id)
@@ -162,6 +164,17 @@ struct CollectionDetailView: View {
                         Label(c.useAsRotation ? "Stop rotating" : "Use for rotation", systemImage: "arrow.triangle.2.circlepath")
                     }
                     Button { showSettings = true } label: { Label("Collection settings", systemImage: "slider.horizontal.3") }
+                    if c.isMalManaged {
+                        Button { Task { await model.refreshAnimeCollection(c) } } label: {
+                            Label("Refresh from MyAnimeList", systemImage: "arrow.clockwise")
+                        }
+                        Button { editingAnime = true } label: { Label("Anime settings…", systemImage: "sparkles.tv") }
+                    }
+                    if model.entries(in: c.id).contains(where: { !$0.isDeviceImage }) {
+                        ShareLink(item: SharedCollectionFile(listId: c.id), preview: SharePreview("\(c.name) (Rotato collection)")) {
+                            Label("Share as file", systemImage: "square.and.arrow.up")
+                        }
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }

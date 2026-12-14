@@ -239,6 +239,100 @@ for _ in 0..<300 {
 check(loveFirst > 150 && mehFirst < loveFirst / 3, "loved tags usually lead, disliked rarely (\(loveFirst) vs \(mehFirst) of 300)")
 check(orders.count > 1, "the order varies between batches")
 
+print("MyAnimeList")
+let aot = MalAnimeEntry(title: "Shingeki no Kyojin: The Final Season", score: 9, englishTitle: "Attack on Titan: Final Season",
+                        japaneseTitle: "進撃の巨人 The Final Season")
+let aotQueries = AnimeTagResolver.candidateQueries(aot)
+check(aotQueries.contains("attack_on_titan") && aotQueries.contains("shingeki_no_kyojin"), "season suffixes dropped: \(aotQueries.prefix(4))")
+check(AnimeTagResolver.fallbackQuery(aot) == "shingeki_no_kyojin", "fallback searches the romaji title")
+check(AnimeTagResolver.japaneseNames(aot).contains("進撃の巨人"), "Japanese name without its season")
+check(AnimeTagResolver.japaneseNames(MalAnimeEntry(title: "x", japaneseTitle: "【推しの子】 第2期")).contains("推しの子"), "Japanese brackets and 第2期 dropped")
+check(AnimeTagResolver.candidateQueries(MalAnimeEntry(title: "Mob Psycho 100")).contains("mob_psycho_100"), "a number that's part of the name is kept")
+check(AnimeTagResolver.candidateQueries(MalAnimeEntry(title: "Pokémon")).first == "pokemon", "accents dropped")
+check(AnimeTagResolver.candidateQueries(MalAnimeEntry(title: "進撃の巨人")).isEmpty, "Japanese script isn't searched as a tag")
+let malJson: [String: Any] = ["data": [["node": ["title": "Sousou no Frieren", "alternative_titles": ["en": "Frieren", "ja": "葬送のフリーレン", "synonyms": ["Frieren at the Funeral"]],
+                                                  "main_picture": ["medium": "m", "large": "l"], "start_season": ["year": 2023], "media_type": "tv"],
+                                        "list_status": ["status": "completed", "score": 10]]]]
+let parsed = MALClient.parse(malJson, status: "completed")
+check(parsed.first?.displayTitle == "Frieren" && parsed.first?.japaneseTitle == "葬送のフリーレン" && parsed.first?.picture == "l" && parsed.first?.score == 10,
+      "anime list parsed")
+let androidList = #"{"id":"a1","name":"Frieren","malConfig":{"animeTitle":"Sousou no Frieren","animeQuery":"sousou_no_frieren","characterTags":[],"sourcePluginId":"","sourceInstanceId":"","fillCount":25,"matchAny":false,"autoAddToLibrary":true,"minResolution":"ANY","aspectRatio":"ANY","useMalFilter":false}}"#
+let malList = try JSONDecoder().decode(WallpaperCollection.self, from: Data(androidList.utf8))
+check(malList.isMalManaged && malList.malConfig?.sourcePluginId == nil && malList.malConfig?.nsfwOverride == nil, "Android anime collection settings load")
+check(malList.malConfig?.booruQuery == "sousou_no_frieren", "anime collection searches its series tag")
+var withChars = malList.malConfig!
+withChars.characterTags = ["frieren", "Fern"]
+check(withChars.booruQuery == "frieren fern", "picked characters are searched instead")
+let reencoded = String(data: try JSONEncoder().encode(malList), encoding: .utf8) ?? ""
+check(reencoded.contains("\"sourcePluginId\":\"\"") && reencoded.contains("\"animeTitle\""), "saved in Android's shape")
+db.update(DataFiles.mal) { $0.entries = parsed; $0.filterMinScore = 10 }
+check(db.read(DataFiles.mal).filteredEntries.count == 1, "min score filter")
+db.update(DataFiles.mal) { $0.filterMinScore = 0 }
+
+print("Search extras")
+let plain = SourceConfig(pluginId: "SAFEBOORU")
+check(DiscoverFeed.queries(for: plain, explicit: "cat_ears, fox_ears|cat_ears", malQueries: []) == ["cat_ears", "fox_ears"], "commas mean any of")
+check(DiscoverFeed.queries(for: plain, explicit: "", malQueries: ["frieren"]).contains("frieren"), "MAL shows drive the general feed")
+check(DiscoverFeed.queries(for: plain, explicit: "", malQueries: ["frieren"]).contains(""), "plus a general search so it doesn't run dry")
+check(SourceCoverage(name: "Safebooru", found: 12, asked: true).label == "Safebooru 12", "coverage label")
+
+print("Sharing a collection")
+let shared = try BackupService.shareCollection(fav.id, db: db)
+check(shared != nil, "collection written to a file")
+let receiver = RotatoDatabase(directory: tmp.appendingPathComponent("Receiver"))
+SourcesRepository(db: receiver).setPluginEnabled("SAFEBOORU", true)
+let receiverSources = receiver.read(DataFiles.sources)
+let importSummary = try BackupService.restore(from: shared!, db: receiver)
+check(receiver.read(DataFiles.collections).map(\.name) == ["Favorites"], "imported as its own collection: \(importSummary)")
+check(receiver.read(DataFiles.entries).count == repo.entries(in: fav.id).filter { !$0.isDeviceImage }.count, "its wallpapers come along")
+check(receiver.read(DataFiles.sources) == receiverSources, "sources untouched by a shared collection")
+_ = try BackupService.restore(from: shared!, db: receiver)
+check(receiver.read(DataFiles.collections).count == 1, "importing twice adds to the same collection")
+
+print("Weather, place and now playing")
+check(WeatherKind.fromWmo(63) == .RAIN && WeatherKind.fromWmo(0) == .CLEAR && WeatherKind.fromWmo(75) == .SNOW && WeatherKind.fromWmo(96) == .STORM, "WMO codes")
+let rainy = repo.create(name: "Rainy")!
+repo.add(entries: [CollectionEntry(listId: rainy.id, sourceId: "light", source: "device", thumbUrl: "x", fullUrl: "x")])
+let atWork = repo.create(name: "Work")!
+repo.add(entries: [CollectionEntry(listId: atWork.id, sourceId: "dark", source: "device", thumbUrl: "x", fullUrl: "x")])
+db.update(DataFiles.contextRules) { s in
+    s.weatherEnabled = true; s.weatherRules = [WeatherKind.RAIN.rawValue: rainy.id]; s.cachedKind = .CLEAR; s.cachedAt = nowMillis()
+    s.placeEnabled = true; s.placeRules = [PlaceRule(name: "Work", collectionId: atWork.id)]
+}
+check(ContextRules.overrideListId(db: db) == nil, "no rule for this weather and no place yet")
+PlaceRules.setCurrentPlace("work", db: db)
+check(ContextRules.overrideListId(db: db) == atWork.id, "place rule (names match any case)")
+db.update(DataFiles.contextRules) { $0.cachedKind = .RAIN }
+check(ContextRules.overrideListId(db: db) == rainy.id, "weather wins over place")
+for _ in 0..<3 {
+    let f = try engine.next(for: .home, automatic: false, override: [rainy.id]).file
+    check(f.lastPathComponent == "light.jpg", "rotation draws from the rule's collection")
+}
+db.update(DataFiles.contextRules) { $0.cachedAt = nowMillis() - 7 * 3600_000 }
+check(ContextRules.overrideListId(db: db) == atWork.id, "an old weather reading stops counting")
+db.write(DataFiles.schedules, [ScheduleEntry(id: "all-year", days: Set(1...7), startHour: 0, listIds: [fav.id],
+                                              dateRange: DateRange(startMonth: 1, startDay: 1, endMonth: 12, endDay: 31))])
+check(ContextRules.overrideListId(db: db) == nil, "a seasonal schedule wins over both")
+db.write(DataFiles.schedules, [])
+PlaceRules.setCurrentPlace(PlaceRules.elsewhere, db: db)
+check(ContextRules.overrideListId(db: db) == nil, "elsewhere with no rule leaves rotation")
+check(ContextRules.referencedListIds(db: db) == [rainy.id, atWork.id], "rule collections are downloaded ahead")
+let rules = [ArtistRule(artist: "YOASOBI", collectionId: "y"), ArtistRule(artist: "Aimer", collectionId: "a")]
+check(NowPlayingRules.rule(for: "yoasobi", in: rules)?.collectionId == "y", "artist rule, any case")
+check(NowPlayingRules.rule(for: "Aimer feat. Someone", in: rules)?.collectionId == "a", "artist named among several")
+check(NowPlayingRules.rule(for: "Someone & Others", in: rules) == nil, "no rule for other artists")
+db.update(DataFiles.contextRules) { $0 = ContextRulesState() }
+db.update(DataFiles.contextRules) { $0.nowPlayingEnabled = true; $0.artistRules = [ArtistRule(artist: "YOASOBI", collectionId: rainy.id)] }
+if case .collection(let id)? = NowPlaying.decide(PlayingTrack(artist: "YOASOBI", album: "x", title: "y", art: nil), db: db) {
+    check(id == rainy.id, "now playing uses the artist's collection")
+} else { check(false, "now playing uses the artist's collection") }
+check(NowPlaying.decide(PlayingTrack(artist: "Other", album: "x", title: "y", art: nil), db: db) == nil, "no art and no rule: rotate as usual")
+let cover = CGContext(data: nil, width: 300, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+cover.setFillColor(CGColor(red: 0.9, green: 0.2, blue: 0.3, alpha: 1)); cover.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+let artFile = try NowPlaying.renderAlbumArt(cover.makeImage()!, for: .home, settings: RotatoSettings())
+check(ImageLoader.thumbnail(artFile, maxPixel: 4000)?.height == Int(WallpaperRenderer.defaultScreen.height), "album art rendered at screen size")
+db.update(DataFiles.contextRules) { $0 = ContextRulesState() }
+
 if CommandLine.arguments.contains("--network") {
     print("Live sources")
     for id in ["SAFEBOORU", "KONACHAN", "YANDERE", "ZEROCHAN", "WALLHAVEN", "DANBOORU", "REDDIT"] {

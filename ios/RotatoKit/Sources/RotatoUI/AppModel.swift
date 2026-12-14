@@ -28,6 +28,12 @@ public final class AppModel {
     public private(set) var poolFiles: [URL] = []
     public private(set) var dailyPick = DailyPickState()
     public private(set) var isRefreshingDailyPick = false
+    public internal(set) var mal = MalState()
+    public internal(set) var contextRules = ContextRulesState()
+    public internal(set) var autoBackup = AutoBackupState()
+    /// A MyAnimeList sign-in or list refresh is running.
+    public internal(set) var malBusy = false
+    public internal(set) var malError: String?
 
     /// Locked collections unlocked with Face ID for this session.
     public var lockedUnlocked = false
@@ -74,6 +80,9 @@ public final class AppModel {
         plugins = db.read(DataFiles.plugins)
         poolFiles = pool.files()
         dailyPick = db.read(DataFiles.dailyPick)
+        mal = db.read(DataFiles.mal)
+        contextRules = db.read(DataFiles.contextRules)
+        autoBackup = db.read(DataFiles.autoBackup)
     }
 
     public func showToast(_ message: String) { toast = message }
@@ -302,6 +311,8 @@ public final class AppModel {
         case "previous":
             if engine.queuePrevious(for: .home) != nil { runShortcut() } else { showToast("No earlier wallpaper yet") }
         case "dailypick": dailyPickRequested += 1
+        // MyAnimeList sign-in, when it comes back through the app rather than the sign-in sheet.
+        case "callback": if let code = MALClient.code(in: url) { Task { await finishMalSignIn(code: code) } }
         case "shortcut-done": showToast("Wallpaper set")
         case "shortcut-error": showToast("Shortcut \"\(settings.shortcutName)\" didn't run. Check Settings → Shortcuts setup.")
         default: break

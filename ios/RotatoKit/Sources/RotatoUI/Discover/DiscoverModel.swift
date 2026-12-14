@@ -16,6 +16,10 @@ final class DiscoverModel {
     /// Enabled sources strict Never filtering is skipping (no tags to check).
     private(set) var strictSkipped: [String] = []
     private(set) var includeUntagged = false
+    /// What each source returned for the current search, or why it sat out.
+    private(set) var coverage: [SourceCoverage] = []
+    /// The general feed is drawing from the linked MyAnimeList.
+    private(set) var malDriven = false
     /// The last few skipped or blocked posts, for Undo.
     private(set) var undoStack: [(Wallpaper, Int)] = []
 
@@ -44,6 +48,7 @@ final class DiscoverModel {
         endReached = false
         noResults = nil
         undoStack = []
+        coverage = []
         let q = query
         let feed = self.feed
         loadTask = Task {
@@ -68,6 +73,8 @@ final class DiscoverModel {
             noResults = batch.noResults
             health = await feed.health.values.sorted { $0.name < $1.name }
             strictSkipped = await feed.strictSkipped
+            coverage = await feed.coverage
+            malDriven = await feed.malDriven
             loading = false
             loadingMore = false
             loadTask = nil

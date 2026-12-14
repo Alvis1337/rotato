@@ -37,6 +37,9 @@ public struct SettingsScreen: View {
                     NavigationLink { TasteScreen() } label: {
                         row("Taste", "Tag tiers, Never tags, profiles", "heart.text.square", .pink)
                     }
+                    NavigationLink { IntegrationsView() } label: {
+                        row("Integrations", "MyAnimeList, weather, places, now playing", "puzzlepiece.extension", .teal)
+                    }
                     NavigationLink { DiscoverSourcesView() } label: {
                         row("Discover & Sources", "Batch size, filters, \(model.enabledSources.count) sources on", "safari", .purple)
                     }
@@ -85,8 +88,9 @@ struct RotationSettingsView: View {
                 NavigationLink { ScheduleScreen() } label: {
                     LabeledContent("Schedules", value: "\(model.db.read(DataFiles.schedules).filter(\.enabled).count) on")
                 }
+                NavigationLink("Weather, places & music") { IntegrationsView() }
             } footer: {
-                Text("Switch which collections rotate on days and times, or for a season.")
+                Text("Switch which collections rotate on days and times, or for a season, with the weather, where you are or what's playing.")
             }
             Section {
                 Picker("Order", selection: settingBinding(model, \.shuffleMode)) {
@@ -358,6 +362,7 @@ struct AboutDataView: View {
     @State private var exportURL: URL?
     @State private var importing = false
     @State private var confirmClearLibrary = false
+    @State private var pickingBackupFolder = false
 
     var body: some View {
         Form {
@@ -374,6 +379,29 @@ struct AboutDataView: View {
                 Text("Backup")
             } footer: {
                 Text("Settings, sources (including API keys), collections and their wallpapers. Library photos aren't included.")
+            }
+
+            Section {
+                if model.autoBackup.enabled {
+                    LabeledContent("Folder", value: model.autoBackup.folderName)
+                    if model.autoBackup.lastMs > 0 {
+                        LabeledContent("Last backup") {
+                            Text(Date(timeIntervalSince1970: Double(model.autoBackup.lastMs) / 1000), style: .relative)
+                        }
+                    }
+                    if let error = model.autoBackup.error {
+                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    }
+                    Button("Back up now") { model.backupNow() }
+                    Button("Choose another folder") { pickingBackupFolder = true }
+                    Button("Turn off", role: .destructive) { model.disableAutoBackup() }
+                } else {
+                    Button { pickingBackupFolder = true } label: { Label("Back up daily to a folder", systemImage: "clock.arrow.circlepath") }
+                }
+            } header: {
+                Text("Automatic backups")
+            } footer: {
+                Text("Once a day Rotato rewrites \(AutoBackup.fileName) in the folder you pick (iCloud Drive keeps it off the phone). Restore it here on a new phone.")
             }
 
             Section("Storage") {
@@ -401,14 +429,13 @@ struct AboutDataView: View {
         .inlineTitle()
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             guard case .success(let url) = result else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let summary = try BackupService.restore(from: url, db: model.db)
-                model.afterCollectionsChange()
-                model.showToast(summary)
-            } catch {
-                model.showToast("That isn't a Rotato backup")
+            model.importFile(url)
+        }
+        .background {
+            // A second picker needs its own view: one view can only hold one file importer.
+            Color.clear.fileImporter(isPresented: $pickingBackupFolder, allowedContentTypes: [.folder]) { result in
+                guard case .success(let url) = result else { return }
+                model.enableAutoBackup(folder: url)
             }
         }
         .confirmationDialog("Remove all \(model.poolFiles.count) wallpapers from the Library?", isPresented: $confirmClearLibrary, titleVisibility: .visible) {

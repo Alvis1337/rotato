@@ -58,6 +58,11 @@ targets:
         BGTaskSchedulerPermittedIdentifiers: [com.chrisalvis.rotato.dailypick]
         NSPhotoLibraryAddUsageDescription: Rotato saves wallpapers you choose to your photo library.
         NSFaceIDUsageDescription: Rotato uses Face ID to unlock your locked collections.
+        NSLocationWhenInUseUsageDescription: Weather rules use your rough location (about a kilometre) to read the local weather.
+        NSAppleMusicUsageDescription: Now playing mode shows the album art of what the Music app is playing as your wallpaper.
+        # MyAnimeList: CI passes the same client ID as the Android build (secrets.MAL_CLIENT_ID).
+        MALClientID: $(MAL_CLIENT_ID)
+        MALClientSecret: $(MAL_CLIENT_SECRET)
         ITSAppUsesNonExemptEncryption: false
     entitlements:
       path: App/Rotato.entitlements
@@ -69,6 +74,8 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1"
+        MAL_CLIENT_ID: ""
+        MAL_CLIENT_SECRET: ""
 
   RotatoWidget:
     type: app-extension

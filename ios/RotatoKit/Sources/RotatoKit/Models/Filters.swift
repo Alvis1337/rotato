@@ -75,6 +75,8 @@ public struct DiscoverFilters: Codable, Hashable, Sendable {
     public var matchAny: Bool = false
     /// Discover shows video posts only ("Videos only").
     public var videoOnly: Bool = false
+    /// With a linked MyAnimeList, the general feed searches shows from the list.
+    public var useMalFilter: Bool = true
     /// Blocked tags sent to the site as `-tag` excludes, as many as its tag limit leaves room
     /// for; the rest are still filtered out on the phone. Set per fetch, never saved.
     public var serverExcludeTags: [String] = []
@@ -124,7 +126,7 @@ public struct DiscoverFilters: Codable, Hashable, Sendable {
         return true
     }
 
-    enum CodingKeys: String, CodingKey { case minResolution, aspectRatio, phoneScreenWidth, phoneScreenHeight, animeOnly, matchAny, videoOnly }
+    enum CodingKeys: String, CodingKey { case minResolution, aspectRatio, phoneScreenWidth, phoneScreenHeight, animeOnly, matchAny, videoOnly, useMalFilter }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -135,5 +137,6 @@ public struct DiscoverFilters: Codable, Hashable, Sendable {
         animeOnly = c.value(.animeOnly, false)
         matchAny = c.value(.matchAny, false)
         videoOnly = c.value(.videoOnly, false)
+        useMalFilter = c.value(.useMalFilter, true)
     }
 }

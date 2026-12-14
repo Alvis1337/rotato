@@ -41,8 +41,16 @@
 	<array>
 		<string>shortcuts</string>
 	</array>
+	<key>MALClientID</key>
+	<string>$(MAL_CLIENT_ID)</string>
+	<key>MALClientSecret</key>
+	<string>$(MAL_CLIENT_SECRET)</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Now playing mode shows the album art of what the Music app is playing as your wallpaper.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Rotato uses Face ID to unlock your locked collections.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Weather rules use your rough location (about a kilometre) to read the local weather.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Rotato saves wallpapers you choose to your photo library.</string>
 	<key>UIApplicationSceneManifest</key>

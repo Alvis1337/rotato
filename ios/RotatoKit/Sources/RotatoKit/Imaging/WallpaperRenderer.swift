@@ -122,7 +122,30 @@ public enum WallpaperRenderer {
 public enum WallpaperService {
     /// Syncs a few missing rotation images (bounded so Shortcuts doesn't time out), picks the
     /// next wallpaper for `screen` and renders it.
-    public static func nextWallpaper(for screen: WallpaperScreen, automatic: Bool, db: RotatoDatabase = .shared) async throws -> (rendered: URL, pick: RotationPick) {
+    public static func nextWallpaper(for screen: WallpaperScreen, automatic: Bool, db: RotatoDatabase = .shared) async throws -> (rendered: URL, pick: RotationPick?) {
+        let settings = db.read(DataFiles.settings)
+        let rules = db.read(DataFiles.contextRules)
+        // Now playing: album art, or the artist's collection, while the Music app plays.
+        // Stealth mode always wins.
+        var override: Set<String>?
+        if rules.nowPlayingEnabled && !settings.stealthActive {
+            let track = await NowPlaying.current()
+            switch NowPlaying.decide(track, db: db) {
+            case .albumArt(let art)?:
+                if let url = try? NowPlaying.renderAlbumArt(art, for: screen, settings: settings) { return (url, nil) }
+            case .collection(let id)?:
+                override = [id]
+            case nil:
+                break
+            }
+        }
+        // Weather is read at most every 30 minutes, and never holds rotation up for long.
+        if rules.weatherEnabled {
+            let job = Task<Void, Never> { _ = await WeatherRules.current(db: db) }
+            await waitAtMost(5000, for: job)
+        }
+        if override == nil, let id = ContextRules.overrideListId(db: db) { override = [id] }
+
         let pool = RotationPool(db: db)
         if pool.files().isEmpty {
             await pool.syncRotationCollections(limit: 3)
@@ -136,8 +159,7 @@ public enum WallpaperService {
             }
         }
         let engine = RotationEngine(db: db)
-        let pick = try engine.next(for: screen, automatic: automatic)
-        let settings = db.read(DataFiles.settings)
+        let pick = try engine.next(for: screen, automatic: automatic, override: override)
         do {
             let url = try WallpaperRenderer.render(pick.file, for: screen, settings: settings)
             // The widget shows the home screen wallpaper.

@@ -36,6 +36,22 @@ either app gains a feature.
 - Backups in the Android format, both directions; iPhone backups also carry tag tiers, the
   blacklist, blocked images and profiles in a `taste` section
 - Widgets: current wallpaper (Previous, Save, Next) and Daily Pick
+- MyAnimeList: sign in (same app and `rotato://callback` as Android) or read a public list by
+  name, statuses and lowest score, list steers Discover's general feed (anime only on general
+  sites); each show is searched by the series tag sites use, found from its English, romaji and
+  Japanese names on Danbooru (tags, aliases and wiki other names) and remembered
+- Anime collections: pick a show (posters, English titles, favourites, status and sort), check
+  the series tag or use another, pick characters (cast from Danbooru, search by any name order
+  or Japanese) with a live preview, then name, count, rotation, source, SFW, size and shape;
+  Quick start for top shows; refresh one or all; settings travel in backups both ways
+- Sharing a collection as a file (Android's `rotato-collection` format, both directions) and
+  importing one from Collections; automatic daily backups to a folder
+- Search: commas for "any of" searches, a line showing what each source found or why it sat out,
+  searches over a site's tag limit use its first tags, Videos only searches video tags and skips
+  sites without video
+- Rotation rules: weather (Open-Meteo, a searched place or the phone's location), places, now
+  playing (album art or an artist's collection); weather wins over place, a seasonal schedule
+  wins over both
 
 ## iPhone differences
 
@@ -47,14 +63,22 @@ either app gains a feature.
   Settings tile.
 - Locked collections use Face ID or the passcode.
 - Smart crop uses Vision saliency instead of ML Kit.
+- Place rules can't read the Wi-Fi name (iOS keeps it from apps). A Shortcuts automation ("When
+  I join Wi-Fi Home", "When I arrive at Work") runs "Set Rotato Place", and "Elsewhere" when you
+  leave.
+- Now playing sees only the Music app (Apple Music and the music library), since iOS shares
+  nothing from other players. It applies each time rotation runs, not on every track change.
+- Weather and place apply each time rotation runs; the phone's location is updated when the app
+  opens (while-using access only).
+- Automatic backups write `rotato-backup.json` into a Files folder you pick (iCloud Drive keeps it
+  off the phone) when the app opens or during background refresh, at most daily.
+- MyAnimeList needs a client ID: CI builds use the Android app's (`MAL_CLIENT_ID` secret); other
+  builds can paste their own in Settings › Integrations › MyAnimeList.
 
 ## Not ported yet
 
-- MyAnimeList integration and the anime collection builder
-- Sharing a collection as a file, automatic daily backups
-- Search extras: commas for "any of" searches, per-source result counts, "More like this"
-- Weather rules (needs location), place rules (needs Wi-Fi names, which iOS restricts), now
-  playing (iOS only exposes Apple Music's player)
+Nothing from the Android app's own features. "More like this" exists in Android's code but no
+screen offers it, so it isn't counted.
 
 ## Android only
 

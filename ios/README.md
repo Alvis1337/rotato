@@ -80,6 +80,9 @@ swift run RotatoChecks --network   # also fetches from the live sources
 On Android, Settings → About & Data → Export backup, and get the JSON file onto the iPhone (Files,
 AirDrop, iCloud Drive). In Rotato for iPhone, Settings → About & Data → Restore. Sources (with API
 keys), installed plugins, collections and their wallpapers come across; images in rotation
-collections download again on the iPhone. Device photos stay on the phone they came from.
+collections download again on the iPhone. Device photos stay on the phone they came from. Tag
+tiers (Never included), the blacklist, blocked images, profiles, anime collections and your
+MyAnimeList filters come too; sign in to MyAnimeList again on the iPhone (tokens never leave a
+phone). A single collection can also go either way with Share as file and Collections › Import.
 
 See [PARITY.md](PARITY.md) for what's ported and what isn't.
