@@ -18,6 +18,7 @@ import com.chrisalvis.rotato.data.wallpaperTargetSize
 import com.chrisalvis.rotato.data.AppErrorLog
 import com.chrisalvis.rotato.data.AspectRatio
 import com.chrisalvis.rotato.data.BrainrotFilters
+import com.chrisalvis.rotato.data.ContentBlocklist
 import com.chrisalvis.rotato.data.BrainrotWallpaper
 import com.chrisalvis.rotato.data.FeedRepository
 import com.chrisalvis.rotato.data.LocalList
@@ -528,7 +529,6 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             // NSFW tier tags only apply when NSFW mode is on
             val nsfwTierMap = if (alignInterests && nsfw) tastePrefs.nsfwTagTiers.first() else emptyMap()
             val combinedTierMap = sfwTierMap + nsfwTierMap
-            val neverTagSet = combinedTierMap.filterValues { it == TagTier.NEVER }.keys.map(::normalizeTag).toSet()
             val activeProfiles = if (alignInterests) tastePrefs.interestProfiles.first().filter { it.isActive } else emptyList()
             val profileExcludes = activeProfiles.flatMap { it.excludeTags }.map(::normalizeTag).toSet()
             val profileIncludes = activeProfiles.flatMap { it.includeTags }.map(::normalizeTag).toSet()
@@ -539,8 +539,10 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             val tierDemoteTags = if (alignInterests && activeProfiles.isEmpty())
                 combinedTierMap.filterValues { it == TagTier.DISLIKE }.keys.map(::normalizeTag).toSet()
             else emptySet()
-            val blacklist = prefs.globalBlacklist.first().map(::normalizeTag).toSet() + neverTagSet + profileExcludes
-            val blockedUrls = prefs.blockedUrls.first()
+            // The global blacklist, "Never" tags and blocked images always apply, whether or not
+            // "Align with interests" is on; active profiles' excludes are added on top.
+            val baseBlocklist = ContentBlocklist.load(ctx, nsfw)
+            val blocklist = ContentBlocklist(baseBlocklist.tags + profileExcludes, baseBlocklist.urls)
             val explicitQuery = _searchQuery.value
             val batchSize = prefs.discoverBatchSize.first()
             val target = if (isInitial) batchSize * 2 else batchSize
@@ -591,8 +593,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 val wp = drainOne(sourcesWithQueries) ?: break  // null = all caches empty
                 val key = "${wp.source}:${wp.id}"
                 if (key in displayedKeys) { if (++totalSkipped >= 200) break; continue }
-                if (blacklist.isNotEmpty() && wp.tags.any { normalizeTag(it) in blacklist }) { totalSkipped++; continue }
-                if (blockedUrls.isNotEmpty() && wp.fullUrl in blockedUrls) { totalSkipped++; continue }
+                if (blocklist.blocks(wp)) { totalSkipped++; continue }
                 // With NSFW off nothing fetched as NSFW is ever shown, whatever cache it came from.
                 if (!nsfw && wp.isNsfw) { totalSkipped++; continue }
                 // Not counted towards the skip limit: a page that's mostly been seen before must
