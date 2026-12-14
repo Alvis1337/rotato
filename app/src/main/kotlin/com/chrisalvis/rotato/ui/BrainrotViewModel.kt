@@ -418,6 +418,19 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     if (prefs.brainrotFilters.first().useMalFilter && !_noSources.value) loadMore(reset = true)
                 }
         }
+        // A tag marked Never (or an image blocked) anywhere, such as the Taste screen or the
+        // Collections viewer: drop what's already in the feed with it, so scrolling down or
+        // opening one never asks the site for a blocked image. Fetching already filters new pages.
+        viewModelScope.launch {
+            combine(tastePrefs.sfwTagTiers, tastePrefs.nsfwTagTiers, prefs.globalBlacklist, prefs.blockedUrls) { a, b, c, d -> listOf(a, b, c, d) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    val blocklist = ContentBlocklist.load(getApplication<Application>().applicationContext, prefs.nsfwMode.first())
+                    _gridItems.update { items -> items.filterNot(blocklist::blocks) }
+                    _selectedItem.update { sel -> sel?.takeUnless(blocklist::blocks) }
+                }
+        }
         // Content filter or NSFW mode flipped elsewhere (Settings): what's on screen and the
         // cached queries were built for the old mode, so start over.
         viewModelScope.launch {
@@ -599,9 +612,12 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 val wp = drainOne(sourcesWithQueries) ?: break  // null = all caches empty
                 val key = "${wp.source}:${wp.id}"
                 if (key in displayedKeys) { if (++totalSkipped >= 200) break; continue }
-                if (blocklist.blocks(wp)) { totalSkipped++; continue }
+                // Blocked and NSFW posts don't count towards the skip limit: they're used up from
+                // the cache either way, and with a long Never list most of a page can be blocked,
+                // which used to stop the drain before the allowed posts further down were reached.
+                if (blocklist.blocks(wp)) continue
                 // With NSFW off nothing fetched as NSFW is ever shown, whatever cache it came from.
-                if (!nsfw && wp.isNsfw) { totalSkipped++; continue }
+                if (!nsfw && wp.isNsfw) continue
                 // Not counted towards the skip limit: a page that's mostly been seen before must
                 // not stop the drain before the fresh posts further down it are reached.
                 if (key in refreshAvoid) { held.putIfAbsent(key, wp); continue }

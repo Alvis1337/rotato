@@ -59,7 +59,9 @@ object WallhavenEngine : PluginEngine() {
         // categories = general/anime/people bits; a manifest can pin them (Wallhaven Photos: "100").
         val categories = manifest.extras["categories"] ?: if (filters.animeOnly) "010" else "111"
         // Wallhaven tags use spaces; MAL and tier queries arrive booru-style ("shingeki_no_kyojin").
-        var url = "$base/api/v1/search?q=${query.trim().replace('_', ' ').urlEncode()}&categories=$categories&purity=$purity&sorting=random"
+        val q = (listOf(query.trim().replace('_', ' ')) + wallhavenExcludes(query, filters))
+            .filter { it.isNotBlank() }.joinToString(" ")
+        var url = "$base/api/v1/search?q=${q.urlEncode()}&categories=$categories&purity=$purity&sorting=random"
         when (filters.minResolution) {
             MinResolution.ANY -> Unit
             MinResolution.MY_PHONE ->
@@ -76,6 +78,21 @@ object WallhavenEngine : PluginEngine() {
         if (source.apiKey.isNotBlank()) url += "&apikey=${source.apiKey.urlEncode()}"
         return url
     }
+
+    /**
+     * Blocked tags sent as Wallhaven `-tag` excludes. Search results carry no tags, so this is
+     * the only way a Never tag can keep a Wallhaven post off the phone. Only one-word tags go:
+     * Wallhaven tags are written with spaces, and "-hatsune miku" would exclude "hatsune" and
+     * search for "miku".
+     */
+    private fun wallhavenExcludes(query: String, filters: BrainrotFilters): List<String> =
+        excludeTokens(
+            filters.serverExcludeTags.filter { '_' !in it && ' ' !in it },
+            query.trim().split(Regex("\\s+")).filter { it.isNotBlank() },
+            MAX_EXCLUDES,
+        )
+
+    private const val MAX_EXCLUDES = 12
 
     private fun buildWallpaper(post: org.json.JSONObject, base: String, manifest: PluginManifest, query: String): BrainrotWallpaper? {
         val id = post.optString("id").ifBlank { return null }
