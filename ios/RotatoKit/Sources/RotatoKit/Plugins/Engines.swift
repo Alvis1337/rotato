@@ -199,7 +199,14 @@ struct GelbooruEngine: PluginEngine {
         default:
             page0 = await HTTP.jsonObject("\(url)&pid=0")
             let count = page0?.obj("@attributes")?.int("count") ?? 0
-            pid = count > 0 ? Int.random(in: 0...min(max((count - 1) / limit, 0), 100)) : 0
+            if count > 0 {
+                pid = Int.random(in: 0...min(max((count - 1) / limit, 0), 100))
+            } else {
+                // No count came back: page 0 on every load was the same feed each time. Only a
+                // full first page hints at more; a guess past the end falls back to page 0.
+                let first = page0?.objs("post")?.count ?? 0
+                pid = first >= limit ? Int.random(in: 0...20) : 0
+            }
         }
         var posts: [[String: Any]]?
         if pid == 0, let p0 = page0, format == "object" {
@@ -457,7 +464,7 @@ struct RedditEngine: PluginEngine {
     func fetchPage(_ r: FetchRequest) async -> [Wallpaper] {
         let sub = r.source.instanceId.trimmingCharacters(in: .whitespaces)
         guard !sub.isBlank,
-              let json = await HTTP.jsonObject("https://www.reddit.com/r/\(sub.urlEncoded)/top.json?limit=100&raw_json=1&t=month"),
+              let json = await HTTP.jsonObject("https://www.reddit.com/r/\(sub.urlEncoded)/top.json?limit=100&raw_json=1&t=\(["week", "month", "year", "all"].randomElement()!)"),
               let children = json.obj("data")?.objs("children") else { return [] }
         var out: [Wallpaper] = []
         for child in children {

@@ -228,9 +228,16 @@ let feedForOrder = DiscoverFeed(db: db)
 func post(_ id: String, _ tags: [String]) -> Wallpaper {
     Wallpaper(id: id, source: "x", thumbUrl: "", sampleUrl: "", fullUrl: "https://x/\(id).jpg", resolution: "", pageUrl: "", tags: tags)
 }
-let ordered = await feedForOrder.order([post("1", ["meh"]), post("2", ["plain"]), post("3", ["love_it"])],
-                                       boost: ["love_it"], demote: ["meh"], forYou: false, weights: [:])
-check(ordered.map(\.id) == ["3", "2", "1"], "tier boost first, dislikes last")
+var loveFirst = 0, mehFirst = 0, orders = Set<[String]>()
+for _ in 0..<300 {
+    let o = await feedForOrder.order([post("1", ["meh"]), post("2", ["plain"]), post("3", ["love_it"])],
+                                     boost: ["love_it"], demote: ["meh"], forYou: false, weights: [:])
+    if o.first?.id == "3" { loveFirst += 1 }
+    if o.first?.id == "1" { mehFirst += 1 }
+    orders.insert(o.map(\.id))
+}
+check(loveFirst > 150 && mehFirst < loveFirst / 3, "loved tags usually lead, disliked rarely (\(loveFirst) vs \(mehFirst) of 300)")
+check(orders.count > 1, "the order varies between batches")
 
 if CommandLine.arguments.contains("--network") {
     print("Live sources")

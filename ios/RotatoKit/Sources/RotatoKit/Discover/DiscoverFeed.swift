@@ -42,7 +42,11 @@ public actor DiscoverFeed {
     private var caches: [String: [Wallpaper]] = [:]
     private var drainOrder: [String] = []
     private var drainCursor = 0
+    /// Shown in this feed since the last reset: never served twice.
     private var displayed: Set<String> = []
+    /// Shown before (earlier sessions, or before a refresh): kept out while there's anything
+    /// else, and only used to top up a batch that would otherwise come up short.
+    private var seenBefore: Set<String> = []
     private var consecutiveEmpty = 0
     private var generation = 0
     public private(set) var query = ""
@@ -59,7 +63,7 @@ public actor DiscoverFeed {
 
     public init(db: RotatoDatabase = .shared) {
         self.db = db
-        displayed = Set(db.read(DataFiles.state).seenKeys)
+        seenBefore = Set(db.read(DataFiles.state).seenKeys)
     }
 
     /// Starts over with `query` ("" for the general feed). Seen history is cleared, as on Android.
@@ -70,10 +74,11 @@ public actor DiscoverFeed {
         caches = [:]
         drainOrder = []
         drainCursor = 0
+        // Keep the seen history: clearing it on every reset put the same posts straight back.
+        seenBefore.formUnion(displayed)
         displayed = []
         consecutiveEmpty = 0
         hasItems = false
-        db.update(DataFiles.state) { $0.seenKeys = [] }
     }
 
     /// Lets sources without tags back in for this session even though strict mode is on.
@@ -126,6 +131,8 @@ public actor DiscoverFeed {
 
         var items: [Wallpaper] = []
         var skipped = 0
+        // Seen-before posts that turned up, held back for topping up a short batch.
+        var held: [Wallpaper] = []
         for round in 0..<3 where items.count < target {
             await fillCaches(requests, filters: f, limit: fetchLimit, generation: gen)
             guard gen == generation else { return Batch(items: [], endReached: false, noResults: nil) }
@@ -137,12 +144,19 @@ public actor DiscoverFeed {
                 // With NSFW off nothing fetched as NSFW is ever shown, whatever cache it came from.
                 if !nsfw && wp.isNsfw { continue }
                 if f.videoOnly && !wp.isVideo { continue }
+                // Not counted toward the skip limit, so the fresh posts further down are reached.
+                if seenBefore.contains(wp.key) { if held.count < 200 { held.append(wp) }; continue }
                 skipped = 0
                 displayed.insert(wp.key)
                 items.append(wp)
             }
             // Still short: clear the caches so the next round fetches fresh random pages.
             if round < 2 && items.count < target { caches = [:] }
+        }
+        // A narrow search that has run out of new posts tops up with ones seen before.
+        for wp in held where items.count < target && !displayed.contains(wp.key) {
+            displayed.insert(wp.key)
+            items.append(wp)
         }
 
         if items.isEmpty {
@@ -237,21 +251,32 @@ public actor DiscoverFeed {
         return caches[key]?.popLast()
     }
 
+    /// How hard taste pulls a batch's order: one standard deviation above average is about e
+    /// times as likely to lead.
+    static let tastePull = 1.0
+
+    /// Orders a batch so taste leads without fixing the order. Each item's taste score (loved or
+    /// disliked tags, plus "For you" when on) is standardised across the batch and drawn against
+    /// Gumbel noise, which samples the order in proportion to exp(score): a strong match is
+    /// likely near the top, never guaranteed. Sorting the raw scores with a little jitter gave the
+    /// same favourites in the same order every time.
     func order(_ items: [Wallpaper], boost: Set<String>, demote: Set<String>, forYou: Bool, weights: [String: Double]) -> [Wallpaper] {
-        var ordered = items
-        if !boost.isEmpty || !demote.isEmpty {
-            let boosted = items.filter { $0.hasAnyTag(boost) }
-            let demoted = items.filter { !$0.hasAnyTag(boost) && $0.hasAnyTag(demote) }
-            let rest = items.filter { !$0.hasAnyTag(boost) && !$0.hasAnyTag(demote) }
-            ordered = boosted + rest + demoted
+        guard items.count > 1 else { return items }
+        let raw = items.map { wp -> Double in
+            var score = 0.0
+            if wp.hasAnyTag(boost) { score += 2 } else if wp.hasAnyTag(demote) { score -= 2 }
+            if forYou { score += LearnedTaste.score(wp, weights: weights) }
+            return score
         }
-        guard forYou else { return ordered }
-        // Rank by learned taste and wallpaper suitability, keeping a little of the tier order
-        // and some jitter so the feed doesn't feel sorted.
-        let scored = ordered.enumerated().map { i, wp in
-            (wp, LearnedTaste.score(wp, weights: weights) - Double(i) * 0.02 + Double.random(in: 0..<0.8))
+        let mean = raw.reduce(0, +) / Double(raw.count)
+        let sd = (raw.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(raw.count)).squareRoot()
+        guard sd > 1e-9 else { return items.shuffled() }
+        // Keys are drawn once per item, so the sort's comparisons stay consistent.
+        let keyed = items.indices.map { i -> (Wallpaper, Double) in
+            let u = Double.random(in: Double.ulpOfOne..<1)
+            return (items[i], (raw[i] - mean) / sd * Self.tastePull - log(-log(u)))
         }
-        return scored.sorted { $0.1 > $1.1 }.map(\.0)
+        return keyed.sorted { $0.1 > $1.1 }.map(\.0)
     }
 
     private func recordHealth(_ s: SourceConfig, name: String, ok: Bool) {
