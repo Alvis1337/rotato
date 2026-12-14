@@ -245,6 +245,9 @@ fun Modifier.zoomGestures(
     active: Boolean,
     onTap: () -> Unit,
     onLongPress: (() -> Unit)? = null,
+    /** Sees each tap first, with where it landed and the area's size; true means handled. Captured
+     *  once (like [onTap]), so read state inside it rather than closing over values. */
+    onTapAt: ((Offset, IntSize) -> Boolean)? = null,
 ): Modifier = this
     .pointerInput(state, active) {
         if (!active) return@pointerInput
@@ -263,10 +266,10 @@ fun Modifier.zoomGestures(
             } while (event.changes.any { it.pressed })
         }
     }
-    .pointerInput(state, active) {
+    .pointerInput(state, active, onTapAt != null) {
         coroutineScope {
             detectTapGestures(
-                onTap = { onTap() },
+                onTap = { pos -> if (onTapAt?.invoke(pos, size) != true) onTap() },
                 onDoubleTap = { tap -> if (active) launch { state.toggle(tap) } },
                 onLongPress = onLongPress?.let { cb -> { _: Offset -> cb() } },
             )

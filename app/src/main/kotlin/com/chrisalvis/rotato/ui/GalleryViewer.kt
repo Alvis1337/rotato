@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -58,6 +59,8 @@ internal fun ViewerTopBar(
     onBack: () -> Unit,
     onDetails: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Shows a slideshow button beside details when set. */
+    onSlideshow: (() -> Unit)? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -79,6 +82,10 @@ internal fun ViewerTopBar(
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
+        }
+        if (onSlideshow != null) {
+            GlassIconButton(Icons.Outlined.Slideshow, "Slideshow", onSlideshow)
+            Spacer(Modifier.width(8.dp))
         }
         GlassIconButton(Icons.Outlined.Info, "Details", onDetails)
     }

@@ -1327,6 +1327,9 @@ private fun ImagePreviewDialog(
     val zoom = remember { ZoomState() }
     val zoomed = zoom.zoomed
     var chromeVisible by remember { mutableStateOf(true) }
+    // Hidden with a tap on the image (not a video fading its controls): stays hidden across swipes.
+    var chromeHiddenByTap by remember { mutableStateOf(false) }
+    val viewerSettings by rememberViewerPreferences().collectSettings()
     // Touches on the bar keep a playing video's controls (and the bar) up.
     var barTouch by remember { mutableIntStateOf(0) }
     var showDetails by remember { mutableStateOf(false) }
@@ -1347,7 +1350,10 @@ private fun ImagePreviewDialog(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) { zoom.reset(); chromeVisible = true }
+    LaunchedEffect(pagerState.currentPage) {
+        zoom.reset()
+        if (!(viewerSettings.keepChromeHidden && chromeHiddenByTap)) chromeVisible = true
+    }
 
     PreviewHost(inline = inline, onDismiss = onDismiss, modifier = modifier) {
         Box(
@@ -1375,15 +1381,22 @@ private fun ImagePreviewDialog(
                                 val delta = change.position - change.previousPosition
                                 totalDy += delta.y
                                 totalDx += delta.x
-                                val absX = kotlin.math.abs(totalDx)
-                                val absY = kotlin.math.abs(totalDy)
-                                if (absY > viewConfiguration.touchSlop && absY > absX && totalDy > 0) {
-                                    change.consume()
-                                    dragActive = true
-                                    coroutineScope.launch { offsetY.snapTo(totalDy.coerceAtLeast(0f)) }
-                                    break@detect
+                                when (classifyViewerSwipe(totalDx, totalDy, viewConfiguration.touchSlop)) {
+                                    null -> Unit
+                                    // Up opens the details, as in the other viewers; consumed so the pager drops it.
+                                    ViewerSwipe.Up -> {
+                                        change.consume()
+                                        showDetails = true
+                                        break@detect
+                                    }
+                                    ViewerSwipe.Down -> {
+                                        change.consume()
+                                        dragActive = true
+                                        coroutineScope.launch { offsetY.snapTo(totalDy.coerceAtLeast(0f)) }
+                                        break@detect
+                                    }
+                                    ViewerSwipe.Sideways -> break@detect
                                 }
-                                if (absX > viewConfiguration.touchSlop) break@detect
                             }
                             if (dragActive) {
                                 while (true) {
@@ -1448,7 +1461,7 @@ private fun ImagePreviewDialog(
                             seekBarBottomInset = bottomPanelHeight,
                             controlsVisible = chromeVisible,
                             // Stays up while a menu or the details are open.
-                        onControlsVisibleChange = { if (it || !(showDetails)) chromeVisible = it },
+                        onControlsVisibleChange = { if (it || !(showDetails)) chromeVisible = it; if (it) chromeHiddenByTap = false },
                         controlsActivity = barTouch,
                         )
                     } else {
@@ -1472,7 +1485,7 @@ private fun ImagePreviewDialog(
                             .zoomGestures(
                                 zoom,
                                 active = isCurrent,
-                                onTap = { chromeVisible = !chromeVisible },
+                                onTap = { chromeVisible = !chromeVisible; chromeHiddenByTap = !chromeVisible },
                             )
                     )
                 }

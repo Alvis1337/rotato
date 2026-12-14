@@ -1626,6 +1626,16 @@ private fun WallpaperDetailOverlay(
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThresholdPx = remember(density) { with(density) { 150.dp.toPx() } }
+    val viewerPrefs = rememberViewerPreferences()
+    val viewerSettings by viewerPrefs.collectSettings()
+    // Hidden with a tap on the image (not a video fading its controls): stays hidden across swipes.
+    var chromeHiddenByTap by remember { mutableStateOf(false) }
+    // Slideshow / one-handed mode: the top and bottom bars give way to a thumb cluster (which the
+    // usual tap hides and shows), with an optional timer that moves to the next image.
+    var slideshow by remember { mutableStateOf(false) }
+    var slidePlaying by remember { mutableStateOf(true) }
+    var showSlideSettings by remember { mutableStateOf(false) }
+    val slideProgress = remember { Animatable(0f) }
 
     // Guard: if all items are removed (last image blocked/skipped), close the overlay cleanly.
     if (items.isEmpty()) {
@@ -1640,8 +1650,9 @@ private fun WallpaperDetailOverlay(
 
     // Fire whenever wallpaper changes — covers both manual swipes and list-shrink advances.
     LaunchedEffect(wallpaper) {
-        // A video may have hidden the chrome; the next page starts with it showing.
-        chromeVisible = true
+        // A video may have hidden the chrome; the next page starts with it showing, unless the
+        // person tapped it away and wants it to stay that way.
+        if (!(viewerSettings.keepChromeHidden && chromeHiddenByTap)) chromeVisible = true
         zoom.reset()
         showInfoExpanded = false
         onPageChanged(wallpaper)
@@ -1716,25 +1727,24 @@ private fun WallpaperDetailOverlay(
 
                             totalDy += (changeI.position - changeI.previousPosition).y
                             totalDx += (changeI.position - changeI.previousPosition).x
-                            val totalDxAbs = kotlin.math.abs(totalDx)
 
-                            // Upward swipe opens the details panel
-                            if (-totalDy > viewConfiguration.touchSlop * 2 && -totalDy > totalDxAbs) {
-                                changeI.consume()
-                                showInfoExpanded = true
-                                break@trackGesture
-                            }
-                            if (totalDy > viewConfiguration.touchSlop && totalDy > totalDxAbs) {
+                            when (classifyViewerSwipe(totalDx, totalDy, viewConfiguration.touchSlop)) {
+                                null -> Unit
+                                // Upward swipe opens the details panel; consumed so the pager drops it.
+                                ViewerSwipe.Up -> {
+                                    changeI.consume()
+                                    showInfoExpanded = true
+                                    break@trackGesture
+                                }
                                 // Downward vertical drag confirmed — consume before children see it
-                                changeI.consume()
-                                dragConfirmed = true
-                                coroutineScope.launch { offsetY.snapTo(totalDy.coerceAtLeast(0f)) }
-                                break@trackGesture
-                            }
-
-                            // Horizontal movement — let the pager handle it, don't intercept
-                            if (totalDxAbs > viewConfiguration.touchSlop && totalDxAbs > kotlin.math.abs(totalDy)) {
-                                break@trackGesture
+                                ViewerSwipe.Down -> {
+                                    changeI.consume()
+                                    dragConfirmed = true
+                                    coroutineScope.launch { offsetY.snapTo(totalDy.coerceAtLeast(0f)) }
+                                    break@trackGesture
+                                }
+                                // Horizontal movement — let the pager handle it, don't intercept
+                                ViewerSwipe.Sideways -> break@trackGesture
                             }
                         }
 
@@ -1822,10 +1832,13 @@ private fun WallpaperDetailOverlay(
                     showSeekBar = true,
                     allowDoubleTapSeek = true,
                     // In a pane the video already ends above the dock, so its seek bar sits at its own bottom.
-                    seekBarBottomInset = if (inPane) 0.dp else bottomPanelHeight,
+                    seekBarBottomInset = if (inPane || slideshow) 0.dp else bottomPanelHeight,
                     controlsVisible = chromeVisible,
                     // Stays up while a menu or the details are open.
-                        onControlsVisibleChange = { if (it || !(saveMenu || showInfoExpanded)) chromeVisible = it },
+                        onControlsVisibleChange = {
+                            if (it || !(saveMenu || showInfoExpanded)) chromeVisible = it
+                            if (it) chromeHiddenByTap = false
+                        },
                         controlsActivity = barTouch,
                     posterUrl = item.thumbUrl.ifBlank { item.sampleUrl }.takeUnless { it.isBlank() || MediaType.isVideoUrl(it) },
                 )
@@ -1868,7 +1881,22 @@ private fun WallpaperDetailOverlay(
                         .zoomGestures(
                             zoom,
                             active = isCurrent,
-                            onTap = { chromeVisible = !chromeVisible },
+                            onTap = { chromeVisible = !chromeVisible; chromeHiddenByTap = !chromeVisible },
+                            // Slideshow: a tap near either edge turns the page.
+                            onTapAt = { pos, area ->
+                                if (!slideshow || !viewerSettings.tapEdgesToTurn || area.width <= 0) false else {
+                                    val f = pos.x / area.width
+                                    val target = when {
+                                        f < 0.3f -> pagerState.currentPage - 1
+                                        f > 0.7f -> pagerState.currentPage + 1
+                                        else -> null
+                                    }
+                                    if (target != null && target in latestItems.indices) {
+                                        coroutineScope.launch { pagerState.animateScrollToPage(target) }
+                                    }
+                                    target != null
+                                }
+                            },
                             onLongPress = {
                                     val url = item.pageUrl.ifBlank { item.fullUrl }
                                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1881,7 +1909,7 @@ private fun WallpaperDetailOverlay(
             }
         } // end HorizontalPager
 
-        if (wide && chromeVisible) {
+        if (wide && chromeVisible && !slideshow) {
             ListRail(
                 lists = lists,
                 savedIn = savedListIdsFn(wallpaper),
@@ -1937,6 +1965,32 @@ private fun WallpaperDetailOverlay(
             undoTick++
         }
         val saved = savedIn.isNotEmpty()
+        val onSaveClick: () -> Unit = { if (lists.isEmpty() && lockedHiddenCount == 0) onAddToList(wallpaper, null) else saveMenu = true }
+        // The Save menu's rows: the bottom bar and the slideshow's cluster each anchor one.
+        val saveMenuItems: @Composable ColumnScope.() -> Unit = {
+            lists.forEach { list ->
+                val inList = list.id in savedIn
+                DropdownMenuItem(
+                    text = { Text(list.name) },
+                    leadingIcon = {
+                        Icon(if (inList) Icons.Default.Check else Icons.Default.Add, contentDescription = null)
+                    },
+                    onClick = { onToggleInList(wallpaper, list) }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("New collection…") },
+                leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                onClick = { saveMenu = false; onAddToList(wallpaper, null) }
+            )
+            if (lockedHiddenCount > 0) {
+                DropdownMenuItem(
+                    text = { Text("Unlock $lockedHiddenCount locked") },
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    onClick = { saveMenu = false; onUnlockLists() }
+                )
+            }
+        }
         // The five main actions, labelled, in the bottom bar. Library and fold pair live in the
         // details sheet.
         val viewerActions = listOfNotNull(
@@ -1945,7 +1999,7 @@ private fun WallpaperDetailOverlay(
             ViewerAction(
                 if (saved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                 if (saved) "Saved" else "Save",
-                onClick = { if (lists.isEmpty() && lockedHiddenCount == 0) onAddToList(wallpaper, null) else saveMenu = true },
+                onClick = onSaveClick,
                 active = saved,
             ),
             if (!wallpaper.isVideo) ViewerAction(Icons.Default.Smartphone, "Try it on", onClick = { showTryOn = true }) else null,
@@ -1971,7 +2025,7 @@ private fun WallpaperDetailOverlay(
 
         // Back, "12 of 148", details: glass buttons over the image, no scrim.
         AnimatedVisibility(
-            visible = chromeVisible && !zoomed,
+            visible = chromeVisible && !zoomed && !slideshow,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(180)),
             modifier = Modifier.align(Alignment.TopStart)
@@ -1981,13 +2035,18 @@ private fun WallpaperDetailOverlay(
                     (if (loadingMore && pagerState.currentPage >= items.size - 3) " · loading more…" else "") else null,
                 onBack = onDismiss,
                 onDetails = { showInfoExpanded = true },
+                onSlideshow = {
+                    slideshow = true
+                    slidePlaying = true
+                    chromeVisible = true
+                },
             )
         }
 
         // The bottom bar: caption, filmstrip and the labelled actions over a gradient. Dragging
         // it up (or tapping the caption) opens the details.
         AnimatedVisibility(
-            visible = chromeVisible && !zoomed,
+            visible = chromeVisible && !zoomed && !slideshow,
             enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 3 },
             exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 3 },
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -2012,33 +2071,69 @@ private fun WallpaperDetailOverlay(
                 )
                 // Anchor for the Save menu: it opens over the bar, from its top edge.
                 Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(0.dp)) {
-                    DropdownMenu(expanded = saveMenu, onDismissRequest = { saveMenu = false }) {
-                        lists.forEach { list ->
-                            val inList = list.id in savedIn
-                            DropdownMenuItem(
-                                text = { Text(list.name) },
-                                leadingIcon = {
-                                    Icon(if (inList) Icons.Default.Check else Icons.Default.Add, contentDescription = null)
-                                },
-                                onClick = { onToggleInList(wallpaper, list) }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("New collection…") },
-                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
-                            onClick = { saveMenu = false; onAddToList(wallpaper, null) }
-                        )
-                        if (lockedHiddenCount > 0) {
-                            DropdownMenuItem(
-                                text = { Text("Unlock $lockedHiddenCount locked") },
-                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                                onClick = { saveMenu = false; onUnlockLists() }
-                            )
-                        }
-                    }
+                    DropdownMenu(expanded = saveMenu && !slideshow, onDismissRequest = { saveMenu = false }, content = saveMenuItems)
                 }
             }
         }
+
+        // Slideshow: the thumb cluster in the bottom corner, the timer, and the screen kept awake.
+        val slideTimerOn = slideshow && slidePlaying && viewerSettings.slideshowIntervalSecs > 0 &&
+            !zoomed && !showInfoExpanded && !saveMenu && !showTryOn && !showSlideSettings && tagActionTag == null
+        LaunchedEffect(slideTimerOn, pagerState.settledPage, viewerSettings.slideshowIntervalSecs, items.size) {
+            slideProgress.snapTo(0f)
+            if (!slideTimerOn) return@LaunchedEffect
+            // At the end of what's loaded this waits; more arriving (items.size) starts it again.
+            val next = pagerState.settledPage + 1
+            if (next >= items.size) return@LaunchedEffect
+            slideProgress.animateTo(
+                1f,
+                tween(durationMillis = viewerSettings.slideshowIntervalSecs * 1000, easing = LinearEasing)
+            )
+            pagerState.animateScrollToPage(next)
+        }
+        val hostView = androidx.compose.ui.platform.LocalView.current
+        DisposableEffect(slideTimerOn) {
+            hostView.keepScreenOn = slideTimerOn
+            onDispose { hostView.keepScreenOn = false }
+        }
+        AnimatedVisibility(
+            visible = slideshow && chromeVisible && !zoomed,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.align(if (viewerSettings.controlsOnLeft) Alignment.BottomStart else Alignment.BottomEnd)
+        ) {
+            Box {
+                SlideshowControls(
+                    settings = viewerSettings,
+                    playing = slidePlaying,
+                    progress = { slideProgress.value },
+                    saved = saved,
+                    onPrev = {
+                        val target = pagerState.currentPage - 1
+                        if (target >= 0) coroutineScope.launch { pagerState.animateScrollToPage(target) }
+                    },
+                    onNext = {
+                        val target = pagerState.currentPage + 1
+                        if (target < items.size) coroutineScope.launch { pagerState.animateScrollToPage(target) }
+                    },
+                    onTogglePlay = { slidePlaying = !slidePlaying },
+                    onSave = onSaveClick,
+                    onSkip = onSkipCurrent,
+                    onSet = { onSetWallpaper(wallpaper) },
+                    onSettings = { showSlideSettings = true },
+                    onExit = { slideshow = false; chromeVisible = true; chromeHiddenByTap = false },
+                )
+                DropdownMenu(expanded = saveMenu && slideshow, onDismissRequest = { saveMenu = false }, content = saveMenuItems)
+            }
+        }
+        if (showSlideSettings) {
+            SlideshowSettingsSheet(
+                settings = viewerSettings,
+                onChange = { transform -> coroutineScope.launch { viewerPrefs.update(transform) } },
+                onDismiss = { showSlideSettings = false },
+            )
+        }
+        BackHandler(enabled = slideshow) { slideshow = false; chromeVisible = true; chromeHiddenByTap = false }
 
         if (showTryOn && !wallpaper.isVideo) {
             ScreenPreviewDialog(
@@ -2068,7 +2163,7 @@ private fun WallpaperDetailOverlay(
             exit = fadeOut(tween(150)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = if (chromeVisible) bottomPanelHeight + 4.dp else 24.dp)
+                .padding(bottom = if (chromeVisible && !slideshow) bottomPanelHeight + 4.dp else 24.dp)
                 .navigationBarsPadding()
         ) {
             Surface(

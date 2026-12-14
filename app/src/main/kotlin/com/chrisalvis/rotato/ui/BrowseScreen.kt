@@ -2349,6 +2349,9 @@ private fun WallpaperUrlPreviewDialog(
     val zoom = remember { ZoomState() }
     val zoomed = zoom.zoomed
     var chromeVisible by remember { mutableStateOf(true) }
+    // Hidden with a tap on the image (not a video fading its controls): stays hidden across swipes.
+    var chromeHiddenByTap by remember { mutableStateOf(false) }
+    val viewerSettings by rememberViewerPreferences().collectSettings()
     // Touches on the bar keep a playing video's controls (and the bar) up.
     var barTouch by remember { mutableIntStateOf(0) }
     val offsetY = remember { Animatable(0f) }
@@ -2362,7 +2365,10 @@ private fun WallpaperUrlPreviewDialog(
 
     BackHandler(onBack = { onDismiss(currentWallpaper) })
 
-    LaunchedEffect(pagerState.currentPage) { zoom.reset(); chromeVisible = true }
+    LaunchedEffect(pagerState.currentPage) {
+        zoom.reset()
+        if (!(viewerSettings.keepChromeHidden && chromeHiddenByTap)) chromeVisible = true
+    }
     BackHandler(enabled = zoomed) { zoom.reset() }
 
     // When an item is removed, either close the dialog (list empty) or
@@ -2401,21 +2407,22 @@ private fun WallpaperUrlPreviewDialog(
                                 val delta = change.position - change.previousPosition
                                 totalDy += delta.y
                                 totalDx += delta.x
-                                val absX = kotlin.math.abs(totalDx)
-                                val absY = kotlin.math.abs(totalDy)
-                                // Upward swipe opens the details sheet
-                                if (-totalDy > viewConfiguration.touchSlop * 2 && absY > absX) {
-                                    change.consume()
-                                    showDetails = true
-                                    break@detect
+                                when (classifyViewerSwipe(totalDx, totalDy, viewConfiguration.touchSlop)) {
+                                    null -> Unit
+                                    // Upward swipe opens the details sheet; consumed so the pager drops it.
+                                    ViewerSwipe.Up -> {
+                                        change.consume()
+                                        showDetails = true
+                                        break@detect
+                                    }
+                                    ViewerSwipe.Down -> {
+                                        change.consume()
+                                        dragActive = true
+                                        coroutineScope.launch { offsetY.snapTo(totalDy.coerceAtLeast(0f)) }
+                                        break@detect
+                                    }
+                                    ViewerSwipe.Sideways -> break@detect
                                 }
-                                if (absY > viewConfiguration.touchSlop && absY > absX && totalDy > 0) {
-                                    change.consume()
-                                    dragActive = true
-                                    coroutineScope.launch { offsetY.snapTo(totalDy.coerceAtLeast(0f)) }
-                                    break@detect
-                                }
-                                if (absX > viewConfiguration.touchSlop) break@detect
                             }
                             if (dragActive) {
                                 while (true) {
@@ -2490,7 +2497,7 @@ private fun WallpaperUrlPreviewDialog(
                         seekBarBottomInset = if (inline) 0.dp else bottomPanelHeight,
                         controlsVisible = chromeVisible,
                         // Stays up while a menu or the details are open.
-                        onControlsVisibleChange = { if (it || !(showDetails)) chromeVisible = it },
+                        onControlsVisibleChange = { if (it || !(showDetails)) chromeVisible = it; if (it) chromeHiddenByTap = false },
                         controlsActivity = barTouch,
                     )
                 } else if (wp.isVideo) {
@@ -2528,7 +2535,7 @@ private fun WallpaperUrlPreviewDialog(
                             .zoomGestures(
                                 zoom,
                                 active = page == pagerState.currentPage,
-                                onTap = { chromeVisible = !chromeVisible },
+                                onTap = { chromeVisible = !chromeVisible; chromeHiddenByTap = !chromeVisible },
                             )
                     )
                 }
