@@ -262,34 +262,28 @@ struct TagChip: View {
         .contextMenu {
             Button { Pasteboard.copy(tag) } label: { Label("Copy", systemImage: "doc.on.doc") }
             Menu {
-                ForEach(TagTier.allCases, id: \.self) { t in Button(t.rawValue.capitalized) { setTier(t) } }
+                ForEach(TagTier.allCases, id: \.self) { t in Button(t.label) { setTier(t) } }
             } label: {
                 Label("Rank tag", systemImage: "slider.horizontal.3")
             }
             Button(role: .destructive) {
-                let t = normalizeTag(tag)
-                model.updateSettings { if !$0.globalBlacklist.contains(t) { $0.globalBlacklist.append(t) } }
-                model.showToast("\"\(tag)\" blocked")
+                model.blockTag(tag)
             } label: {
                 Label("Block tag", systemImage: "hand.raised")
             }
         }
     }
 
-    private func tierOf() -> TagTier {
-        let t = normalizeTag(tag)
-        return (isNsfw ? model.state.nsfwTagTiers[t] : nil) ?? model.state.sfwTagTiers[t] ?? .NEUTRAL
-    }
+    private func tierOf() -> TagTier { model.tier(of: tag, nsfw: isNsfw) }
 
-    private func setTier(_ tier: TagTier) {
-        let t = normalizeTag(tag), nsfw = isNsfw
-        model.updateState { s in
-            if nsfw { s.nsfwTagTiers[t] = tier == .NEUTRAL ? nil : tier } else { s.sfwTagTiers[t] = tier == .NEUTRAL ? nil : tier }
-        }
-    }
+    private func setTier(_ tier: TagTier) { model.setTagTier(tag, tier, nsfw: isNsfw) }
 
-    private func color(_ tier: TagTier) -> Color {
-        switch tier {
+    private func color(_ tier: TagTier) -> Color { tier.color }
+}
+
+extension TagTier {
+    var color: Color {
+        switch self {
         case .LOVE: .pink
         case .LIKE: .green
         case .NEUTRAL: .gray

@@ -13,6 +13,9 @@ final class DiscoverModel {
     private(set) var noResults: NoResultsReason?
     private(set) var query = ""
     private(set) var health: [SourceHealth] = []
+    /// Enabled sources strict Never filtering is skipping (no tags to check).
+    private(set) var strictSkipped: [String] = []
+    private(set) var includeUntagged = false
     /// The last few skipped or blocked posts, for Undo.
     private(set) var undoStack: [(Wallpaper, Int)] = []
 
@@ -64,10 +67,36 @@ final class DiscoverModel {
             endReached = batch.endReached
             noResults = batch.noResults
             health = await feed.health.values.sorted { $0.name < $1.name }
+            strictSkipped = await feed.strictSkipped
             loading = false
             loadingMore = false
             loadTask = nil
         }
+    }
+
+    /// "Include them anyway": lets sources without tags back in for this session.
+    func includeUntaggedSources() {
+        includeUntagged = true
+        loadTask?.cancel()
+        let feed = self.feed
+        loadTask = Task {
+            await feed.setIncludeUntagged(true)
+            loadTask = nil
+            reset()
+        }
+    }
+
+    /// Drops posts a new Never tag, blocked tag, blocked image or active profile now hides, so
+    /// nothing blocked stays on screen (or gets its full image requested from the viewer).
+    func prune() {
+        let base = ContentBlocklist.load(db: db)
+        let state = db.read(DataFiles.state)
+        let excludes = Set(state.interestProfiles.filter(\.isActive).flatMap(\.excludeTags).map(normalizeTag))
+        let blocklist = ContentBlocklist(tags: base.tags.union(excludes), urls: base.urls)
+        let nsfw = db.read(DataFiles.settings).effectiveNsfw
+        let before = items.count
+        items.removeAll { blocklist.blocks($0) || (!nsfw && $0.isNsfw) }
+        if items.count < before && items.count < 6 { loadMore() }
     }
 
     /// Prefetches when the viewer gets near the end.

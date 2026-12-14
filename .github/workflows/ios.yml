@@ -40,6 +40,10 @@ jobs:
           sudo xcode-select -s "$latest"
           xcodebuild -version
 
+      # The iPhone app bundles the same plugin manifests as Android; they must stay identical.
+      - name: Plugin manifests match Android's
+        run: diff -r ../app/src/main/assets/plugins RotatoKit/Sources/RotatoKit/Resources/plugins
+
       - name: Core checks
         working-directory: ios/RotatoKit
         run: swift run RotatoChecks

@@ -31,6 +31,9 @@ public struct SettingsScreen: View {
                     NavigationLink { ContentSettingsView() } label: {
                         row("Content & Privacy", "Content filter, stealth collection", "shield", .red)
                     }
+                    NavigationLink { TasteScreen() } label: {
+                        row("Taste", "Tag tiers, Never tags, profiles", "heart.text.square", .pink)
+                    }
                     NavigationLink { DiscoverSourcesView() } label: {
                         row("Discover & Sources", "Batch size, filters, \(model.enabledSources.count) sources on", "safari", .purple)
                     }
@@ -218,7 +221,21 @@ struct ContentSettingsView: View {
             } header: {
                 Text("Blocked tags")
             } footer: {
-                Text("Wallpapers with these tags never show in Discover or get added by fills.")
+                Text("Wallpapers with these tags never show in Discover or get added by fills, and their images are never downloaded. Saved images keep their place in your Library.")
+            }
+
+            Section {
+                Toggle(isOn: settingBinding(model, \.strictNeverSources)) {
+                    VStack(alignment: .leading) {
+                        Text("Strict Never filtering")
+                        Text("Skip sources whose posts have no tags to check").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                NavigationLink { TasteScreen() } label: {
+                    LabeledContent("Taste", value: "\(neverCount) Never")
+                }
+            } footer: {
+                Text("Wallhaven, Reddit and the photo sources don't say what's in a post, so a Never tag can't be checked there. With this on they sit out while any tag is Never or blocked. Blocked tags are also sent to sites that take excludes.")
             }
 
             Section {
@@ -233,10 +250,14 @@ struct ContentSettingsView: View {
         .inlineTitle()
     }
 
+    private var neverCount: Int {
+        Set((Array(model.state.sfwTagTiers) + Array(model.state.nsfwTagTiers)).filter { $0.value == .NEVER }.map(\.key)).count
+    }
+
     private func addTag() {
         let tag = normalizeTag(newTag)
         guard !tag.isEmpty else { return }
-        model.updateSettings { if !$0.globalBlacklist.contains(tag) { $0.globalBlacklist.append(tag) } }
+        model.blockTag(tag)
         newTag = ""
     }
 }

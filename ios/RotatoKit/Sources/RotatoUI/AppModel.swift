@@ -314,6 +314,43 @@ public final class AppModel {
         LearnedTaste.record(wp.tags, .blocked, db: db)
     }
 
+    // MARK: Taste
+
+    /// The tier a tag has (the NSFW tier first for NSFW posts).
+    public func tier(of tag: String, nsfw: Bool) -> TagTier {
+        let t = normalizeTag(tag)
+        return (nsfw ? state.nsfwTagTiers[t] : nil) ?? state.sfwTagTiers[t] ?? .NEUTRAL
+    }
+
+    /// Ranks a tag. Setting Never also says how many saved images carry it: those stay saved
+    /// and keep rotating, since saving them was the user's call.
+    public func setTagTier(_ tag: String, _ tier: TagTier, nsfw: Bool) {
+        let t = normalizeTag(tag)
+        guard !t.isEmpty else { return }
+        updateState { s in
+            if nsfw { s.nsfwTagTiers[t] = tier == .NEUTRAL ? nil : tier } else { s.sfwTagTiers[t] = tier == .NEUTRAL ? nil : tier }
+        }
+        if tier == .NEVER { showToast(savedWithNeverTagNotice(t, db: db) ?? "Never showing \"\(t.replacingOccurrences(of: "_", with: " "))\"") }
+    }
+
+    /// Adds a tag to the global blacklist, with the same heads-up as Never.
+    public func blockTag(_ tag: String) {
+        let t = normalizeTag(tag)
+        guard !t.isEmpty else { return }
+        updateSettings { if !$0.globalBlacklist.contains(t) { $0.globalBlacklist.append(t) } }
+        showToast(savedWithNeverTagNotice(t, db: db) ?? "\"\(tag)\" blocked")
+    }
+
+    public func saveProfile(_ p: InterestProfile) {
+        updateState { s in
+            if let i = s.interestProfiles.firstIndex(where: { $0.id == p.id }) { s.interestProfiles[i] = p } else { s.interestProfiles.append(p) }
+        }
+    }
+
+    public func deleteProfile(_ id: String) {
+        updateState { $0.interestProfiles.removeAll { $0.id == id } }
+    }
+
     // MARK: First run
 
     /// Installs the bundled plugins and turns on the safe, keyless ones.

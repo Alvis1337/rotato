@@ -49,6 +49,7 @@ public enum BackupService {
         var nsfwTagTiers: [String: String]?
         var globalBlacklist: [String]?
         var blockedUrls: [String]?
+        var interestProfiles: [InterestProfile]?
     }
 
     /// The preferences both apps share.
@@ -78,7 +79,8 @@ public enum BackupService {
                 let st = db.read(DataFiles.state)
                 return Taste(
                     sfwTagTiers: st.sfwTagTiers.mapValues(\.rawValue), nsfwTagTiers: st.nsfwTagTiers.mapValues(\.rawValue),
-                    globalBlacklist: s.globalBlacklist, blockedUrls: st.blockedUrls.sorted()
+                    globalBlacklist: s.globalBlacklist, blockedUrls: st.blockedUrls.sorted(),
+                    interestProfiles: st.interestProfiles
                 )
             }()
         )
@@ -130,6 +132,8 @@ public enum BackupService {
                 st.sfwTagTiers.merge(sfw) { _, b in b }
                 st.nsfwTagTiers.merge(nsfw) { _, b in b }
                 st.blockedUrls.formUnion(t.blockedUrls ?? [])
+                let have = Set(st.interestProfiles.map(\.id))
+                st.interestProfiles += (t.interestProfiles ?? []).filter { !have.contains($0.id) && !$0.name.isBlank }
             }
             if let bl = t.globalBlacklist, !bl.isEmpty {
                 db.update(DataFiles.settings) { s in

@@ -13,6 +13,7 @@ public struct DiscoverScreen: View {
     @State private var viewerStart: ViewerStart?
     @State private var showHealth = false
     @State private var showSources = false
+    @State private var showTaste = false
     private let searchRequest = DiscoverSearchRequest.shared
 
     public init() {}
@@ -26,6 +27,9 @@ public struct DiscoverScreen: View {
                         sourceChips
                         if compact { squareGrid } else { masonry }
                         if feed.loadingMore { ProgressView().frame(maxWidth: .infinity).padding() }
+                        if !feed.items.isEmpty && !feed.strictSkipped.isEmpty && !feed.includeUntagged {
+                            strictNote.padding(.horizontal)
+                        }
                     }
                     .padding(.bottom, 90)
                 }
@@ -35,6 +39,7 @@ public struct DiscoverScreen: View {
             }
             .navigationDestination(for: String.self) { _ in SourcesScreen().toolbar(.visible, for: .automatic) }
             .navigationDestination(isPresented: $showSources) { SourcesScreen().toolbar(.visible, for: .automatic) }
+            .navigationDestination(isPresented: $showTaste) { TasteScreen().toolbar(.visible, for: .automatic) }
             .sheet(isPresented: $searching) {
                 DiscoverSearchSheet(current: feed.query, suggestions: suggestions) { q in feed.reset(query: q) }
             }
@@ -47,7 +52,8 @@ public struct DiscoverScreen: View {
             }
             .sheet(isPresented: $showHealth) { NavigationStack { SourceHealthView(health: feed.health) } }
             .fullScreen(item: $viewerStart) { start in
-                WallpaperViewer(items: feed.items, startIndex: start.index)
+                WallpaperViewer(items: feed.items, startIndex: start.index, slideshowAvailable: true,
+                                startInSlideshow: start.slideshow, onNearEnd: { feed.loadMore() })
             }
             .toolbar(.hidden, for: .automatic)
         }
@@ -57,6 +63,7 @@ public struct DiscoverScreen: View {
         }
         .onChange(of: searchRequest.query) { _, _ in consumeSearchRequest() }
         .onChange(of: feedSignature) { _, _ in feed.reset() }
+        .onChange(of: blockSignature) { _, _ in feed.prune() }
         #if DEBUG
         // Scripted screenshots: ROTATO_OPEN_VIEWER=1 opens the first post (2 expands its card).
         .onChange(of: feed.items.count) { old, new in
@@ -88,6 +95,11 @@ public struct DiscoverScreen: View {
             }
             .buttonStyle(.plain)
             Menu {
+                Button { viewerStart = ViewerStart(index: 0, slideshow: true) } label: {
+                    Label("Slideshow", systemImage: "play.rectangle")
+                }
+                .disabled(feed.items.isEmpty)
+                Button { showTaste = true } label: { Label("Taste", systemImage: "heart.text.square") }
                 Button { showHealth = true } label: { Label("Source health", systemImage: "stethoscope") }
                 // A button, not a NavigationLink: links inside menus don't navigate on every platform.
                 Button { showSources = true } label: { Label("Manage sources", systemImage: "server.rack") }
@@ -239,6 +251,16 @@ public struct DiscoverScreen: View {
                     ProgressView().controlSize(.large)
                     Text("Finding wallpapers…").foregroundStyle(.secondary)
                 }
+            } else if feed.noResults == .onlyUntaggedSources {
+                ContentUnavailableView {
+                    Label("Sources skipped by Never tags", systemImage: "nosign")
+                } description: {
+                    Text("\(skippedNames) don't say what's in a post, so your Never tags can't be checked there. Strict Never filtering keeps them out.")
+                } actions: {
+                    Button("Include them anyway") { feed.includeUntaggedSources() }
+                        .buttonStyle(.borderedProminent)
+                    NavigationLink("Manage sources", value: "sources")
+                }
             } else if model.enabledSources.isEmpty || feed.noResults == .noSources {
                 ContentUnavailableView {
                     Label("No sources on", systemImage: "server.rack")
@@ -252,12 +274,16 @@ public struct DiscoverScreen: View {
                     Label(feed.noResults == .searchEmpty ? "Nothing for \"\(feed.query)\"" : "You've seen everything",
                           systemImage: "sparkle.magnifyingglass")
                 } description: {
-                    Text(feed.noResults == .searchEmpty
+                    Text((feed.noResults == .searchEmpty
                          ? "Check the spelling as the sites write it (like hatsune_miku), or loosen the filters."
                          : "Your sources ran out of new posts for these filters.")
+                         + (feed.strictSkipped.isEmpty || feed.includeUntagged ? "" : " Strict Never filtering is skipping \(skippedNames)."))
                 } actions: {
                     Button(feed.query.isEmpty ? "Start over" : "Clear search") { feed.reset(query: "") }
                         .buttonStyle(.borderedProminent)
+                    if !feed.strictSkipped.isEmpty && !feed.includeUntagged {
+                        Button("Include them anyway") { feed.includeUntaggedSources() }
+                    }
                 }
             }
         }
@@ -265,11 +291,36 @@ public struct DiscoverScreen: View {
 
     // MARK: Helpers
 
+    private var skippedNames: String {
+        ListFormatter.localizedString(byJoining: feed.strictSkipped)
+    }
+
+    /// Under the grid: which sources strict Never filtering is leaving out.
+    private var strictNote: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "nosign").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Skipping \(skippedNames): no tags to check your Never tags against.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Include them anyway") { feed.includeUntaggedSources() }.font(.caption.weight(.semibold))
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    /// Changes that hide posts already on screen: Never tags, the blacklist, blocked images, profiles.
+    private var blockSignature: String {
+        let st = model.state
+        let never = (Array(st.sfwTagTiers) + Array(st.nsfwTagTiers)).filter { $0.value == .NEVER }.map(\.key).sorted()
+        let profiles = st.interestProfiles.filter(\.isActive).flatMap(\.excludeTags).sorted()
+        return "\(never)|\(model.settings.globalBlacklist.sorted())|\(st.blockedUrls.count)|\(profiles)"
+    }
+
     /// Changes that make the current feed wrong: NSFW, filters, the set of enabled sources.
     private var feedSignature: String {
         let s = model.settings
         let sources = model.enabledSources.map { "\($0.id)|\($0.apiKey.isEmpty)|\($0.nsfwEnabled.map(String.init) ?? "-")|\($0.tags)" }
-        return "\(s.effectiveNsfw)|\(s.filters.minResolution)|\(s.filters.aspectRatio)|\(sources.sorted())"
+        return "\(s.effectiveNsfw)|\(s.filters.minResolution)|\(s.filters.aspectRatio)|\(s.filters.videoOnly)|\(s.strictNeverSources)|\(sources.sorted())"
     }
 
     private var suggestions: [String] {
@@ -404,6 +455,20 @@ struct DiscoverSheet: View {
                     model.showToast("Learned taste reset")
                 }
                 .disabled(model.state.learnedWeights.isEmpty)
+            }
+            Section {
+                Toggle(isOn: settingBinding(model, \.filters.videoOnly)) {
+                    VStack(alignment: .leading) {
+                        Text("Videos only")
+                        Text("Show only video posts").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: settingBinding(model, \.strictNeverSources)) {
+                    VStack(alignment: .leading) {
+                        Text("Strict Never filtering")
+                        Text("Skip sources without tags while any tag is Never").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             Section("Min resolution") {
                 Picker("Min resolution", selection: settingBinding(model, \.filters.minResolution)) {

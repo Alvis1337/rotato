@@ -304,7 +304,9 @@ struct CollectionDetailView: View {
 
 struct ViewerStart: Identifiable {
     let index: Int
-    var id: Int { index }
+    /// Opens straight into Discover's slideshow.
+    var slideshow = false
+    var id: String { "\(index)|\(slideshow)" }
 }
 
 /// A collection grid tile.

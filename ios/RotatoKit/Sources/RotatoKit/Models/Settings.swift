@@ -269,6 +269,35 @@ public struct RotationError: Codable, Hashable, Sendable {
 
 public enum TagTier: String, Codable, CaseIterable, Sendable {
     case LOVE, LIKE, NEUTRAL, DISLIKE, NEVER
+
+    public var label: String {
+        switch self { case .LOVE: "Love"; case .LIKE: "Like"; case .NEUTRAL: "Neutral"; case .DISLIKE: "Dislike"; case .NEVER: "Never" }
+    }
+}
+
+/// A named set of tags to lean toward and tags to keep out (Taste → Profiles). Active profiles
+/// steer Discover: their include tags rank first and their exclude tags are hidden.
+public struct InterestProfile: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var includeTags: [String]
+    public var excludeTags: [String]
+    public var isActive: Bool
+
+    public init(id: String = UUID().uuidString.lowercased(), name: String, includeTags: [String] = [], excludeTags: [String] = [], isActive: Bool = false) {
+        self.id = id; self.name = name; self.includeTags = includeTags; self.excludeTags = excludeTags; self.isActive = isActive
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, includeTags, excludeTags, isActive }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.value(.id, UUID().uuidString.lowercased())
+        name = c.value(.name, "")
+        includeTags = c.value(.includeTags, [])
+        excludeTags = c.value(.excludeTags, [])
+        isActive = c.value(.isActive, false)
+    }
 }
 
 /// Rotation bookkeeping and learned signals, written by the app, Shortcuts and the widget.
@@ -293,6 +322,7 @@ public struct RotatoState: Codable, Hashable, Sendable {
     public var learnedWeights: [String: Double] = [:]
     public var sfwTagTiers: [String: TagTier] = [:]
     public var nsfwTagTiers: [String: TagTier] = [:]
+    public var interestProfiles: [InterestProfile] = []
 
     public init() {}
 
@@ -305,7 +335,7 @@ public struct RotatoState: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case currentIndex, lockIndex, history, queuedNext, ratings, nsfwFileNames, blockedUrls, seenKeys, totalRotations
-        case lastSkipReason, errors, learnedWeights, sfwTagTiers, nsfwTagTiers
+        case lastSkipReason, errors, learnedWeights, sfwTagTiers, nsfwTagTiers, interestProfiles
     }
 
     public init(from decoder: Decoder) throws {
@@ -324,6 +354,7 @@ public struct RotatoState: Codable, Hashable, Sendable {
         learnedWeights = c.value(.learnedWeights, [:])
         sfwTagTiers = c.value(.sfwTagTiers, [:])
         nsfwTagTiers = c.value(.nsfwTagTiers, [:])
+        interestProfiles = (c.optionalValue(.interestProfiles) as LossyArray<InterestProfile>?)?.elements ?? []
     }
 
     public mutating func addError(_ e: RotationError) {

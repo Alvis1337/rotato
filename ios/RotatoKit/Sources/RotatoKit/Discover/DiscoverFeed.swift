@@ -96,7 +96,13 @@ public actor DiscoverFeed {
         let gen = generation
 
         // Never tags from both tiers always apply, whatever the NSFW mode.
-        let blocklist = ContentBlocklist.load(db: db, nsfw: nsfw)
+        let base = ContentBlocklist.load(db: db, nsfw: nsfw)
+        // Active interest profiles: their excludes join the blocklist, their includes rank first.
+        let profiles = state.interestProfiles.filter(\.isActive)
+        let profileExcludes = Set(profiles.flatMap(\.excludeTags).map(normalizeTag).filter { !$0.isEmpty })
+        let profileIncludes = Set(profiles.flatMap(\.includeTags).map(normalizeTag).filter { !$0.isEmpty })
+        let blocklist = profileExcludes.isEmpty ? base
+            : ContentBlocklist(tags: base.tags.union(profileExcludes), urls: base.urls, skipsUntaggedSources: base.skipsUntaggedSources)
         let strict = blocklist.skipsUntaggedSources && !includeUntagged
         if requests == nil || requestsStrict != strict {
             requests = buildRequests(settings: settings, strict: strict)
@@ -110,7 +116,7 @@ public actor DiscoverFeed {
 
         var tiers = state.sfwTagTiers
         if nsfw { tiers.merge(state.nsfwTagTiers) { _, b in b } }
-        let boost = Set(tiers.filter { $0.value == .LOVE || $0.value == .LIKE }.map(\.key))
+        let boost = Set(tiers.filter { $0.value == .LOVE || $0.value == .LIKE }.map(\.key)).union(profileIncludes)
         let demote = Set(tiers.filter { $0.value == .DISLIKE }.map(\.key))
         // Strict filters discard most of a page, so fetch more candidates per call.
         var f = settings.filters
