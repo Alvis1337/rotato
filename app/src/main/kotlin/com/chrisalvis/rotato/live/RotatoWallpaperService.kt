@@ -32,6 +32,7 @@ import android.view.SurfaceHolder
 import android.view.animation.DecelerateInterpolator
 import androidx.annotation.RequiresApi
 import com.chrisalvis.rotato.data.findFocusPoint
+import com.chrisalvis.rotato.data.subjectCutout
 import com.chrisalvis.rotato.data.focusedCrop
 import com.chrisalvis.rotato.data.loadScaledBitmap
 import com.chrisalvis.rotato.data.RotatoPreferences
@@ -54,7 +55,8 @@ class RotatoWallpaperService : WallpaperService() {
 
     override fun onCreateEngine(): Engine = RotatoEngine()
 
-    private class Frame(val bitmap: Bitmap, val focus: PointF, val crops: Map<Point, Rect>)
+    /** [subject] is the picture's subject cut out (smaller than [bitmap]), drawn over the depth clock. */
+    private class Frame(val bitmap: Bitmap, val focus: PointF, val crops: Map<Point, Rect>, val subject: Bitmap? = null)
 
     inner class RotatoEngine : Engine(), SharedPreferences.OnSharedPreferenceChangeListener, SensorEventListener {
         private val main = Handler(Looper.getMainLooper())
@@ -111,10 +113,34 @@ class RotatoWallpaperService : WallpaperService() {
         private var doubleTap = true
         private var followSun = false
         private var batteryAware = true
+        private var depthClock = false
         /** Battery Saver is on, or the battery is low and unplugged: hold still to save power. */
         private var saving = false
         private val powerReceiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) = updatePower(intent.takeIf { it.action == Intent.ACTION_BATTERY_CHANGED })
+        }
+        // "Change every N unlocks": the screen being unlocked, counted while this engine runs.
+        private val unlockReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action != Intent.ACTION_USER_PRESENT) return
+                // The depth clock hides on the lock screen; bring it back now.
+                if (depthClock) scheduleFrame()
+                if (isPreview) return
+                val every = prefs.getInt(LiveWallpaper.KEY_UNLOCK_EVERY, 0)
+                if (every <= 0) return
+                val now = SystemClock.elapsedRealtime()
+                synchronized(LiveWallpaper) {
+                    if (now - LiveWallpaper.lastUnlockCountedAt < 2_000L) return
+                    LiveWallpaper.lastUnlockCountedAt = now
+                }
+                val count = prefs.getInt(LiveWallpaper.KEY_UNLOCK_COUNT, 0) + 1
+                if (count >= every) {
+                    prefs.edit().putInt(LiveWallpaper.KEY_UNLOCK_COUNT, 0).apply()
+                    sendBroadcast(Intent(AutomationReceiver.ACTION_NEXT).setClass(this@RotatoWallpaperService, AutomationReceiver::class.java))
+                } else {
+                    prefs.edit().putInt(LiveWallpaper.KEY_UNLOCK_COUNT, count).apply()
+                }
+            }
         }
         private var tiltX = 0f
         private var tiltY = 0f
@@ -141,6 +167,11 @@ class RotatoWallpaperService : WallpaperService() {
                 this@RotatoWallpaperService, powerReceiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             updatePower(sticky)
+            // USER_PRESENT is a protected system broadcast, so it can't be sent by other apps.
+            androidx.core.content.ContextCompat.registerReceiver(
+                this@RotatoWallpaperService, unlockReceiver, android.content.IntentFilter(Intent.ACTION_USER_PRESENT),
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+            )
         }
 
         private var batteryLow = false
@@ -163,6 +194,7 @@ class RotatoWallpaperService : WallpaperService() {
         override fun onDestroy() {
             prefs.unregisterOnSharedPreferenceChangeListener(this)
             runCatching { unregisterReceiver(powerReceiver) }
+            runCatching { unregisterReceiver(unlockReceiver) }
             main.removeCallbacks(frameCallback)
             stopSensors()
             releasePlayer()
@@ -230,6 +262,11 @@ class RotatoWallpaperService : WallpaperService() {
         override fun onSharedPreferenceChanged(sp: SharedPreferences, key: String?) {
             when (key) {
                 LiveWallpaper.KEY_STAMP -> load(fade = true)
+                LiveWallpaper.KEY_DEPTH_CLOCK -> {
+                    readOptions()
+                    // The subject cut-out is made when an image loads, so load this one again.
+                    load(fade = false)
+                }
                 else -> {
                     readOptions()
                     updatePower(null)
@@ -262,6 +299,7 @@ class RotatoWallpaperService : WallpaperService() {
             doubleTap = prefs.getBoolean(LiveWallpaper.KEY_DOUBLE_TAP, true)
             followSun = prefs.getBoolean(LiveWallpaper.KEY_SUN, false)
             batteryAware = prefs.getBoolean(LiveWallpaper.KEY_BATTERY, true)
+            depthClock = prefs.getBoolean(LiveWallpaper.KEY_DEPTH_CLOCK, false)
         }
 
         /** Loads the published image or video; images decode off the main thread. */
@@ -291,6 +329,7 @@ class RotatoWallpaperService : WallpaperService() {
                     return@post
                 }
                 val focus = runCatching { findFocusPoint(bmp) }.getOrDefault(PointF(0.5f, 0.5f))
+                val subject = if (depthClock) runCatching { subjectCutout(bmp) }.getOrNull() else null
                 main.post {
                     if (token != loadToken) {
                         bmp.recycle()
@@ -300,7 +339,7 @@ class RotatoWallpaperService : WallpaperService() {
                     freshSurfaceAfterVideo()
                     previous?.bitmap?.recycle()
                     previous = if (fade) current else current?.let { it.bitmap.recycle(); null }
-                    current = Frame(bmp, focus, crops)
+                    current = Frame(bmp, focus, crops, subject)
                     fadeStart = SystemClock.uptimeMillis()
                     scheduleFrame()
                 }
@@ -466,8 +505,10 @@ class RotatoWallpaperService : WallpaperService() {
                 drawWithLockedCanvas(now)
             } ?: return
             // The sun moves slowly: with nothing animating, repaint once a minute so the tint keeps up.
+            // The depth clock repaints just after each minute turns over.
             when {
                 animating && visible -> main.postDelayed(frameCallback, if (drift && !parallax && fadeMs <= 0) 50L else 16L)
+                depthClock && visible -> main.postDelayed(frameCallback, 60_050L - System.currentTimeMillis() % 60_000L)
                 followSun && visible -> main.postDelayed(frameCallback, 60_000L)
             }
         }
@@ -594,6 +635,36 @@ class RotatoWallpaperService : WallpaperService() {
             dstRect.set(0f, 0f, width.toFloat(), height.toFloat())
             drawMatrix.setRectToRect(srcRect, dstRect, android.graphics.Matrix.ScaleToFit.FILL)
             canvas.drawBitmap(bmp, drawMatrix, paint)
+            if (depthClock && !isKeyguardLocked()) {
+                // Clock first, then the subject cut out on top of it, so the clock sits behind them.
+                drawDepthClock(canvas, paint.alpha)
+                val subject = frame.subject
+                if (subject != null && !subject.isRecycled) {
+                    subjectMatrix.set(drawMatrix)
+                    subjectMatrix.preScale(bmp.width.toFloat() / subject.width, bmp.height.toFloat() / subject.height)
+                    canvas.drawBitmap(subject, subjectMatrix, paint)
+                }
+            }
+        }
+
+        private val subjectMatrix = android.graphics.Matrix()
+        private val keyguard by lazy { getSystemService(android.app.KeyguardManager::class.java) }
+        private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+            setShadowLayer(12f, 0f, 3f, Color.argb(110, 0, 0, 0))
+        }
+
+        /** The phone's own lock screen clock shows there, so the depth clock is home screen only. */
+        private fun isKeyguardLocked(): Boolean = keyguard?.isKeyguardLocked == true
+
+        private fun drawDepthClock(canvas: Canvas, alpha: Int) {
+            val pattern = if (android.text.format.DateFormat.is24HourFormat(this@RotatoWallpaperService)) "HH:mm" else "h:mm"
+            val text = java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault()).format(java.util.Date())
+            clockPaint.textSize = minOf(width, height) * 0.3f
+            clockPaint.alpha = alpha
+            canvas.drawText(text, width / 2f, height * 0.13f + clockPaint.textSize * 0.8f, clockPaint)
         }
 
         private fun startSensors() {

@@ -166,7 +166,7 @@ fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, canvas: WallpaperCanvas):
 fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, targetW: Int, targetH: Int, fitW: Int = targetW, focusOverride: PointF? = null): Bitmap {
     val out = when (fit) {
         WallpaperFit.STRETCH -> Bitmap.createScaledBitmap(src, targetW, targetH, true)
-        WallpaperFit.FIT -> {
+        WallpaperFit.FIT, WallpaperFit.BLUR_FIT -> {
             val scale = minOf(fitW.toFloat() / src.width, targetH.toFloat() / src.height)
             val scaledW = (src.width * scale).roundToInt().coerceIn(1, targetW)
             val scaledH = (src.height * scale).roundToInt().coerceIn(1, targetH)
@@ -174,7 +174,20 @@ fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, targetW: Int, targetH: In
             val amount = sharpenAmountFor(scale)
             if (amount > 0f && scaled !== src) scaled = sharpen(scaled, amount)
             val result = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            Canvas(result).drawBitmap(scaled, (targetW - scaledW) / 2f, (targetH - scaledH) / 2f, null)
+            val canvas = Canvas(result)
+            if (fit == WallpaperFit.BLUR_FIT) {
+                // The bars become a blurred, slightly darkened fill-crop of the same picture.
+                val fillScale = maxOf(targetW.toFloat() / src.width, targetH.toFloat() / src.height)
+                val cropW = (targetW / fillScale).roundToInt().coerceIn(1, src.width)
+                val cropH = (targetH / fillScale).roundToInt().coerceIn(1, src.height)
+                val crop = Bitmap.createBitmap(src, (src.width - cropW) / 2, (src.height - cropH) / 2, cropW, cropH)
+                val blurred = blurredThumbnail(crop, (maxOf(cropW, cropH) / 48).coerceAtLeast(4))
+                if (crop !== src) crop.recycle()
+                canvas.drawBitmap(blurred, null, Rect(0, 0, targetW, targetH), Paint(Paint.FILTER_BITMAP_FLAG))
+                blurred.recycle()
+                canvas.drawColor(Color.argb(70, 0, 0, 0))
+            }
+            canvas.drawBitmap(scaled, (targetW - scaledW) / 2f, (targetH - scaledH) / 2f, null)
             if (scaled !== src) scaled.recycle()
             result
         }
@@ -213,7 +226,7 @@ fun fitWithFocus(src: Bitmap, fit: WallpaperFit, canvas: WallpaperCanvas, focus:
 internal fun focusOnCanvas(srcW: Int, srcH: Int, fit: WallpaperFit, targetW: Int, targetH: Int, fitW: Int, focus: PointF): PointF =
     when (fit) {
         WallpaperFit.STRETCH -> PointF(focus.x, focus.y)
-        WallpaperFit.FIT -> {
+        WallpaperFit.FIT, WallpaperFit.BLUR_FIT -> {
             val scale = minOf(fitW.toFloat() / srcW, targetH.toFloat() / srcH)
             val scaledW = (srcW * scale).roundToInt().coerceIn(1, targetW)
             val scaledH = (srcH * scale).roundToInt().coerceIn(1, targetH)
@@ -554,6 +567,35 @@ fun findFocusPoint(bitmap: Bitmap): PointF {
  * it finds illustrated characters, animals and objects. Null when there's no clear subject, on
  * the main thread (the result has to be awaited), or when Play services can't run it.
  */
+/**
+ * The main subject of [bitmap] cut out on a transparent background (ML Kit subject
+ * segmentation), at most [maxSide] pixels on its long side, for drawing over a depth clock.
+ * Null when there's no clear subject or the model isn't available. Never on the main thread.
+ */
+fun subjectCutout(bitmap: Bitmap, maxSide: Int = 1280): Bitmap? {
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return null
+    if (bitmap.width < 8 || bitmap.height < 8) return null
+    val scale = maxSide.toFloat() / maxOf(bitmap.width, bitmap.height)
+    val small = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt().coerceAtLeast(1), (bitmap.height * scale).roundToInt().coerceAtLeast(1), true) else bitmap
+    val segmenter = com.google.mlkit.vision.segmentation.subject.SubjectSegmentation.getClient(
+        com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions.Builder()
+            .enableForegroundBitmap()
+            .build()
+    )
+    var task: com.google.android.gms.tasks.Task<*>? = null
+    return try {
+        val pending = segmenter.process(com.google.mlkit.vision.common.InputImage.fromBitmap(small, 0))
+        task = pending
+        val result = com.google.android.gms.tasks.Tasks.await(pending, 6, java.util.concurrent.TimeUnit.SECONDS)
+        result.foregroundBitmap
+    } catch (e: Exception) {
+        null
+    } finally {
+        segmenter.close()
+        if (small !== bitmap && task?.isComplete != false) small.recycle()
+    }
+}
+
 private fun subjectCentre(bitmap: Bitmap): PointF? {
     if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return null
     val scale = 512f / maxOf(bitmap.width, bitmap.height)

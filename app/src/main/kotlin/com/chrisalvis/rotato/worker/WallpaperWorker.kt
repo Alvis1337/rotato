@@ -259,7 +259,11 @@ class WallpaperWorker(
                 .mapNotNull { allImages.findPoolFile(it.source, it.sourceId)?.name }
             prefs.nsfwFileNames.first() + lockedOnly
         } else emptySet()
-        val homePool = if (filterOut.isEmpty()) homeFiles else homeFiles.filter { it.name !in filterOut }
+        val basePool = if (filterOut.isEmpty()) homeFiles else homeFiles.filter { it.name !in filterOut }
+        // Episode day: a followed show airing today takes over (stealth and schedules still win).
+        val episodeFiles = if (stealthActive || scheduleActive) emptyList()
+            else com.chrisalvis.rotato.data.EpisodeDay.todaysFiles(lists, allWallpapers, basePool)
+        val homePool = episodeFiles.ifEmpty { basePool }
         val lockPool = if (filterOut.isEmpty()) lockFiles else lockFiles.filter { it.name !in filterOut }
 
         var mainQueueCount: Int? = null
@@ -281,7 +285,7 @@ class WallpaperWorker(
         val targetFile = queued
             ?: scheduledFile
             ?: run {
-                mainQueueCount = homePool.size
+                mainQueueCount = basePool.size
                 if (homePool.isEmpty()) {
                     if (settings.isEnabled) {
                         prefs.addRotationError(RotationError(

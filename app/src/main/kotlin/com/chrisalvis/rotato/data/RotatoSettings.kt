@@ -10,6 +10,7 @@ enum class WallpaperFit(val label: String) {
     SMART("Smart fill (crop around the subject)"),
     FILL("Fill (centre crop)"),
     FIT("Fit (letterbox)"),
+    BLUR_FIT("Fit on a blurred copy (no black bars)"),
     STRETCH("Stretch"),
 }
 

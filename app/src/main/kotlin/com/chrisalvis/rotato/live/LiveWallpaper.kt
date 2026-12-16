@@ -28,6 +28,9 @@ object LiveWallpaper {
     internal const val KEY_DOUBLE_TAP = "double_tap"
     internal const val KEY_SUN = "follow_sun"
     internal const val KEY_BATTERY = "battery_hold"
+    internal const val KEY_UNLOCK_EVERY = "unlock_every"
+    internal const val KEY_DEPTH_CLOCK = "depth_clock"
+    internal const val KEY_UNLOCK_COUNT = "unlock_count"
 
     /** Battery level at or below which, unplugged, motion pauses when [batteryAware] is on. */
     const val LOW_BATTERY_PERCENT = 20
@@ -124,7 +127,19 @@ object LiveWallpaper {
     fun setBatteryAware(context: Context, on: Boolean) = sp(context).edit().putBoolean(KEY_BATTERY, on).apply()
 
     /** Warm golden-hour glow in the evening, a gentle dim and cool tint at night. */
-    fun followSun(context: Context) = sp(context).getBoolean(KEY_SUN, false)
+    /** A clock on the home screen drawn behind the picture's subject, like a magazine cover. */
+    fun depthClock(context: Context) = sp(context).getBoolean(KEY_DEPTH_CLOCK, false)
+    fun setDepthClock(context: Context, on: Boolean) = sp(context).edit().putBoolean(KEY_DEPTH_CLOCK, on).apply()
+
+    /** Change the wallpaper every this many unlocks; 0 is off. Counted by the live wallpaper. */
+    fun unlockEvery(context: Context) = sp(context).getInt(KEY_UNLOCK_EVERY, 0)
+    fun setUnlockEvery(context: Context, n: Int) =
+        sp(context).edit().putInt(KEY_UNLOCK_EVERY, n.coerceAtLeast(0)).putInt(KEY_UNLOCK_COUNT, 0).apply()
+
+    /** Last unlock counted, so the home and lock screen engines don't both count the same one. */
+    @Volatile internal var lastUnlockCountedAt = 0L
+
+        fun followSun(context: Context) = sp(context).getBoolean(KEY_SUN, false)
     fun setFollowSun(context: Context, on: Boolean) = sp(context).edit().putBoolean(KEY_SUN, on).apply()
 
     /**

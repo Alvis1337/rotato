@@ -37,6 +37,8 @@ internal fun LiveWallpaperSection() {
     var doubleTap by remember { mutableStateOf(LiveWallpaper.doubleTap(context)) }
     var followSun by remember { mutableStateOf(LiveWallpaper.followSun(context)) }
     var batteryAware by remember { mutableStateOf(LiveWallpaper.batteryAware(context)) }
+    var depthClock by remember { mutableStateOf(LiveWallpaper.depthClock(context)) }
+    var unlockEvery by remember { mutableStateOf(LiveWallpaper.unlockEvery(context)) }
 
     SettingsSection(title = "Live Wallpaper") {
         Text(
@@ -91,10 +93,30 @@ internal fun LiveWallpaperSection() {
             onCheckedChange = { followSun = it; LiveWallpaper.setFollowSun(context, it) },
         )
         SettingsToggleRow(
+            title = "Depth clock",
+            subtitle = "A big clock on the home screen that sits behind the person or character in the picture. Hidden on the lock screen, which has its own clock",
+            checked = depthClock,
+            onCheckedChange = { depthClock = it; LiveWallpaper.setDepthClock(context, it) },
+        )
+        SettingsDropdown(
+            label = "Change on unlock",
+            description = "A new wallpaper every few times you unlock the phone, on top of the usual schedule. Needs the live wallpaper on",
+            items = listOf(0, 1, 3, 5, 10),
+            selectedLabel = unlockLabel(unlockEvery),
+            itemLabel = ::unlockLabel,
+            onSelect = { unlockEvery = it; LiveWallpaper.setUnlockEvery(context, it) },
+        )
+        SettingsToggleRow(
             title = "Save battery",
             subtitle = "In Battery Saver, or under ${LiveWallpaper.LOW_BATTERY_PERCENT}% and unplugged, videos hold a still frame and stills stop moving. Back to normal when you charge",
             checked = batteryAware,
             onCheckedChange = { batteryAware = it; LiveWallpaper.setBatteryAware(context, it) },
         )
     }
+}
+
+private fun unlockLabel(n: Int): String = when (n) {
+    0 -> "Off"
+    1 -> "Every unlock"
+    else -> "Every $n unlocks"
 }

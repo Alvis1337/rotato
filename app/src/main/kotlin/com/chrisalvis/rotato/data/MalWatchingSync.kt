@@ -10,9 +10,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Keeps a [MalWatchingConfig] collection in step with the MyAnimeList Watching list: a show you
- * start gets its art gathered (through the same fill as every other collection, so Never tags
- * and blocked images apply), and a show you finish, drop or pause has its images taken out.
+ * Keeps a [MalWatchingConfig] collection in step with MyAnimeList (the Watching list, or this
+ * season's most popular shows): a show you start, or that joins the season's top, gets its art
+ * gathered (through the same fill as every other collection, so Never tags and blocked images
+ * apply), and a show you finish, drop or pause, or that falls out of the top, has its images
+ * taken out.
  *
  * Images are tied to a show by its series tag, the tag they were searched with. An image that
  * also carries the tag of a show still being watched stays, and images saved into the collection
@@ -28,7 +30,7 @@ object MalWatchingSync {
                 if (added > 0) add("added $added image${if (added != 1) "s" else ""}")
                 if (removed > 0) add("removed $removed")
             }
-            return if (parts.isEmpty()) "\"$name\" already matches your Watching list"
+            return if (parts.isEmpty()) "\"$name\" is up to date"
             else "\"$name\": " + parts.joinToString(", ")
         }
 
@@ -61,7 +63,11 @@ object MalWatchingSync {
             ?: throw IllegalStateException("That collection no longer exists")
         val config = list.malWatching ?: throw IllegalStateException("\"${list.name}\" doesn't follow MyAnimeList")
 
-        val watching = MalRepository(context).fetchWatching().getOrThrow()
+        val repo = MalRepository(context)
+        val watching = when (config.follow) {
+            MalFollow.WATCHING -> repo.fetchWatching()
+            MalFollow.SEASON -> repo.fetchSeason(config.topShows)
+        }.getOrThrow()
         // Series tags are looked up once and remembered; a slow lookup falls back to the title.
         val queries = AnimeTagResolver.queriesFor(malPrefs, watching, waitMs = 10_000)
         val current: Map<String, String> = watching.mapNotNull { e ->
@@ -97,7 +103,13 @@ object MalWatchingSync {
                 .getOrDefault(0)
         }
 
-        lists.setMalWatching(listId, config.copy(shows = current, lastSyncMs = System.currentTimeMillis()))
+        // Broadcast slots of shows still airing, for episode days.
+        val airing = watching.mapNotNull { e ->
+            val tag = current[e.title] ?: return@mapNotNull null
+            if (e.airingStatus != "currently_airing" || e.broadcastDay.isBlank() || e.broadcastTime.isBlank()) return@mapNotNull null
+            tag to "${e.broadcastDay.lowercase()} ${e.broadcastTime}"
+        }.toMap()
+        lists.setMalWatching(listId, config.copy(shows = current, airing = airing, lastSyncMs = System.currentTimeMillis()))
         Outcome(
             added = added,
             removed = toRemove.size,

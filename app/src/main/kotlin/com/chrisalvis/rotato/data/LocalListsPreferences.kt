@@ -458,17 +458,25 @@ internal fun malWatchingJson(c: MalWatchingConfig): JSONObject = JSONObject().ap
     put("perShow", c.perShow)
     put("shows", JSONObject().also { o -> c.shows.forEach { (title, tag) -> o.put(title, tag) } })
     if (c.lastSyncMs > 0L) put("lastSyncMs", c.lastSyncMs)
+    put("follow", c.follow.name)
+    put("topShows", c.topShows)
+    put("episodeDays", c.episodeDays)
+    put("airing", JSONObject().also { o -> c.airing.forEach { (tag, slot) -> o.put(tag, slot) } })
 }
 
 internal fun parseMalWatching(o: JSONObject?): MalWatchingConfig? {
     if (o == null) return null
-    val showsObj = o.optJSONObject("shows")
-    val shows = buildMap {
-        showsObj?.keys()?.forEach { title -> showsObj.optString(title).takeIf { it.isNotBlank() }?.let { put(title, it) } }
+    fun strings(key: String): Map<String, String> {
+        val obj = o.optJSONObject(key) ?: return emptyMap()
+        return buildMap { obj.keys().forEach { k -> obj.optString(k).takeIf { it.isNotBlank() }?.let { put(k, it) } } }
     }
     return MalWatchingConfig(
         perShow = o.optInt("perShow", 10).coerceIn(1, 100),
-        shows = shows,
+        shows = strings("shows"),
         lastSyncMs = o.optLong("lastSyncMs", 0L),
+        follow = runCatching { MalFollow.valueOf(o.optString("follow", MalFollow.WATCHING.name)) }.getOrDefault(MalFollow.WATCHING),
+        topShows = o.optInt("topShows", 10).coerceIn(1, 50),
+        airing = strings("airing"),
+        episodeDays = o.optBoolean("episodeDays", true),
     )
 }

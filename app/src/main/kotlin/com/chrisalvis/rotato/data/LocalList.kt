@@ -70,15 +70,25 @@ data class MalCollectionConfig(
     }
 }
 
+/** Which MyAnimeList shows a following collection tracks. */
+enum class MalFollow { WATCHING, SEASON }
+
 /**
- * A collection that follows the MyAnimeList Watching list: shows get [perShow] images when you
- * start them, and their images go when they leave the list. [shows] maps each MAL title it has
- * filled for to the series tag it searched, which is also how its images are found again.
+ * A collection that follows MyAnimeList: the Watching list ([MalFollow.WATCHING]) or this
+ * season's [topShows] most popular new shows ([MalFollow.SEASON]). Shows get [perShow] images
+ * when they join, and their images go when they leave. [shows] maps each MAL title it has filled
+ * for to the series tag it searched, which is also how its images are found again. [airing]
+ * maps the tags of shows still airing to their broadcast slot in Japan time ("saturday 01:30").
  */
 data class MalWatchingConfig(
     val perShow: Int = 10,
     val shows: Map<String, String> = emptyMap(),
     val lastSyncMs: Long = 0L,
+    val follow: MalFollow = MalFollow.WATCHING,
+    val topShows: Int = 10,
+    val airing: Map<String, String> = emptyMap(),
+    /** On a show's episode day, rotation shows only that show's images from this collection. */
+    val episodeDays: Boolean = true,
 )
 
 data class LocalList(

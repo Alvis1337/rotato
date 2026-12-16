@@ -158,11 +158,75 @@ class MalRepository(private val context: Context) {
         }
     }
 
+    /**
+     * The [limit] most-followed TV shows that started this season (winter, spring, summer or
+     * fall by today's date), topped up with ones carried over from earlier seasons when there
+     * aren't enough new ones.
+     */
+    suspend fun fetchSeason(limit: Int): Result<List<MalAnimeEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = prefs.accessToken.first()
+            check(token.isNotBlank()) { "Not authenticated" }
+            val result = fetchSeasonWithToken(token, limit)
+            if (result.isFailure && result.exceptionOrNull()?.message == "TOKEN_EXPIRED") {
+                fetchSeasonWithToken(refreshAccessToken().getOrThrow(), limit).getOrThrow()
+            } else {
+                result.getOrThrow()
+            }
+        }
+    }
+
+    private fun fetchSeasonWithToken(token: String, limit: Int): Result<List<MalAnimeEntry>> = runCatching {
+        val (year, season) = currentSeason()
+        val url = "https://api.myanimelist.net/v2/anime/season/$year/$season" +
+            "?sort=anime_num_list_users&limit=100&nsfw=true" +
+            "&fields=alternative_titles,main_picture,start_season,media_type,broadcast,status"
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        http.newCall(req).execute().use { resp ->
+            if (resp.code == 401) throw Exception("TOKEN_EXPIRED")
+            check(resp.isSuccessful) { "Season fetch failed: ${resp.code}" }
+            val data = JSONObject(resp.body?.string() ?: throw IOException("Empty season response")).getJSONArray("data")
+            val shows = (0 until data.length()).map { i ->
+                val node = data.getJSONObject(i).getJSONObject("node")
+                val alt = node.optJSONObject("alternative_titles")
+                val picture = node.optJSONObject("main_picture")
+                val start = node.optJSONObject("start_season")
+                val isNew = start != null && start.optInt("year") == year && start.optString("season") == season
+                isNew to MalAnimeEntry(
+                    title = node.getString("title"),
+                    score = 0,
+                    englishTitle = alt?.optString("en").orEmpty(),
+                    synonyms = alt?.optJSONArray("synonyms")?.let { a -> List(a.length()) { j -> a.optString(j) } }
+                        ?.filter { it.isNotBlank() }.orEmpty(),
+                    picture = picture?.optString("large")?.ifBlank { null } ?: picture?.optString("medium").orEmpty(),
+                    year = start?.optInt("year") ?: 0,
+                    mediaType = node.optString("media_type"),
+                    japaneseTitle = alt?.optString("ja").orEmpty(),
+                    broadcastDay = node.optJSONObject("broadcast")?.optString("day_of_the_week").orEmpty(),
+                    broadcastTime = node.optJSONObject("broadcast")?.optString("start_time").orEmpty(),
+                    airingStatus = node.optString("status"),
+                )
+            }.filter { it.second.mediaType == "tv" }
+            (shows.filter { it.first } + shows.filterNot { it.first }).map { it.second }.distinctBy { it.title }.take(limit)
+        }
+    }
+
+    private fun currentSeason(): Pair<Int, String> {
+        val now = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Tokyo"))
+        val season = when (now.monthValue) {
+            in 1..3 -> "winter"
+            in 4..6 -> "spring"
+            in 7..9 -> "summer"
+            else -> "fall"
+        }
+        return now.year to season
+    }
+
     private fun fetchAnimeListWithToken(token: String, statuses: Set<String>): Result<List<MalAnimeEntry>> = runCatching {
         val entries = mutableListOf<MalAnimeEntry>()
         for (status in statuses) {
             var url: String? = "https://api.myanimelist.net/v2/users/@me/animelist" +
-                "?status=$status&fields=list_status,alternative_titles,main_picture,start_season,media_type&limit=1000&nsfw=true"
+                "?status=$status&fields=list_status,alternative_titles,main_picture,start_season,media_type,broadcast,status&limit=1000&nsfw=true"
             while (url != null) {
                 val req = Request.Builder()
                     .url(url)
@@ -192,6 +256,9 @@ class MalRepository(private val context: Context) {
                                 year = node.optJSONObject("start_season")?.optInt("year") ?: 0,
                                 mediaType = node.optString("media_type"),
                                 japaneseTitle = alt?.optString("ja").orEmpty(),
+                                broadcastDay = node.optJSONObject("broadcast")?.optString("day_of_the_week").orEmpty(),
+                                broadcastTime = node.optJSONObject("broadcast")?.optString("start_time").orEmpty(),
+                                airingStatus = node.optString("status"),
                             )
                         )
                     }

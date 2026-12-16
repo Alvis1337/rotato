@@ -28,6 +28,11 @@ data class MalAnimeEntry(
     val mediaType: String = "",
     /** MAL's Japanese title (kanji/kana, e.g. "進撃の巨人"); blank on lists saved before it was kept. */
     val japaneseTitle: String = "",
+    /** When a new episode airs, in Japan time ("saturday", "01:30"); blank when MAL has none. Not saved. */
+    val broadcastDay: String = "",
+    val broadcastTime: String = "",
+    /** MAL's airing status ("currently_airing", "finished_airing", ...). Not saved. */
+    val airingStatus: String = "",
 ) {
     /** The name people know it by: English when MAL has one. */
     val displayTitle: String get() = englishTitle.ifBlank { title }

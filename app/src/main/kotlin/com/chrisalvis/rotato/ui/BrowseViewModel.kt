@@ -828,25 +828,48 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    /** Makes (or opens, if there is one) the collection that follows the MAL Watching list. */
-    fun createWatchingCollection(perShow: Int = 10, addToRotation: Boolean = true) {
+    /**
+     * Makes (or opens, if there is one) the collection that follows MyAnimeList: the Watching
+     * list, or this season's most popular shows.
+     */
+    fun createWatchingCollection(
+        follow: com.chrisalvis.rotato.data.MalFollow = com.chrisalvis.rotato.data.MalFollow.WATCHING,
+        perShow: Int = if (follow == com.chrisalvis.rotato.data.MalFollow.SEASON) 6 else 10,
+        addToRotation: Boolean = true,
+    ) {
         viewModelScope.launch {
-            _allLists.value.firstOrNull { it.isMalWatching }?.let { existing ->
+            _allLists.value.firstOrNull { it.malWatching?.follow == follow }?.let { existing ->
                 _selectedListId.update { existing.id }
                 syncWatchingCollection(existing)
                 return@launch
             }
+            val base = if (follow == com.chrisalvis.rotato.data.MalFollow.SEASON) "This season" else "Watching"
             val names = _allLists.value.mapTo(HashSet()) { it.name.lowercase() }
-            val name = generateSequence(1) { it + 1 }.map { if (it == 1) "Watching" else "Watching $it" }
+            val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }
                 .first { it.lowercase() !in names }
             val list = localLists.createList(name = name, useAsRotation = addToRotation)
             if (list == null) {
-                _fetchFillResult.emit("Couldn't create the Watching collection")
+                _fetchFillResult.emit("Couldn't create \"$base\"")
                 return@launch
             }
-            localLists.setMalWatching(list.id, com.chrisalvis.rotato.data.MalWatchingConfig(perShow = perShow.coerceIn(1, 100)))
+            localLists.setMalWatching(
+                list.id,
+                com.chrisalvis.rotato.data.MalWatchingConfig(perShow = perShow.coerceIn(1, 100), follow = follow),
+            )
             _selectedListId.update { list.id }
             syncWatchingCollection(list)
+        }
+    }
+
+    fun setEpisodeDays(list: LocalList, on: Boolean) {
+        viewModelScope.launch {
+            // Read fresh: the card's copy may predate the last sync.
+            val config = localLists.lists.first().firstOrNull { it.id == list.id }?.malWatching ?: return@launch
+            localLists.setMalWatching(list.id, config.copy(episodeDays = on))
+            _fetchFillResult.emit(
+                if (on) "On a show's episode day, \"${list.name}\" shows only that show"
+                else "Episode days off for \"${list.name}\""
+            )
         }
     }
 

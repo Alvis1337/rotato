@@ -48,6 +48,7 @@ internal fun NewCollectionSheet(
     onAnime: () -> Unit,
     onSyncAnime: () -> Unit,
     onWatching: () -> Unit,
+    onSeason: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -81,6 +82,12 @@ internal fun NewCollectionSheet(
                     title = "Follows what I'm watching",
                     body = "Gathers art for every show on your MyAnimeList Watching list, adds shows as you start them and drops them when you finish.",
                     onClick = onWatching,
+                )
+                KindRow(
+                    icon = Icons.Default.Movie,
+                    title = "This season's anime",
+                    body = "The season's 10 most popular new shows, whether or not they're on your list. Rolls over to the next season by itself.",
+                    onClick = onSeason,
                 )
             }
             if (managedMalCount > 0) {

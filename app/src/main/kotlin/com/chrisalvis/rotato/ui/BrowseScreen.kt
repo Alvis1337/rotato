@@ -413,6 +413,7 @@ fun BrowseScreen(
             onAnime = { showCreateMenu = false; showCreateMalDialog = true },
             onSyncAnime = { showCreateMenu = false; vm.syncManagedMalCollections() },
             onWatching = { showCreateMenu = false; vm.createWatchingCollection() },
+            onSeason = { showCreateMenu = false; vm.createWatchingCollection(com.chrisalvis.rotato.data.MalFollow.SEASON) },
             onDismiss = { showCreateMenu = false },
         )
     }
@@ -829,6 +830,7 @@ fun BrowseScreen(
                 onEditMal = { editMalForId = it.id },
                 onAutofill = { vm.autofillSmartCollection(it) },
                 onRefreshMal = { vm.refreshManagedMalCollection(it) },
+                onSetEpisodeDays = { list, on -> vm.setEpisodeDays(list, on) },
                 onLockCollection = { vm.lockCollection(it.id) },
                 onUnlockCollection = { list ->
                     BiometricHelper.authenticate(
@@ -1437,6 +1439,7 @@ private fun ListPickerContent(
     onEditMal: (LocalList) -> Unit,
     onAutofill: (LocalList) -> Unit,
     onRefreshMal: (LocalList) -> Unit,
+    onSetEpisodeDays: (LocalList, Boolean) -> Unit = { _, _ -> },
     onLockCollection: (LocalList) -> Unit,
     onUnlockCollection: (LocalList) -> Unit,
     onRelockForSession: (LocalList) -> Unit,
@@ -1561,6 +1564,7 @@ private fun ListPickerContent(
                     onEditMal = { onEditMal(list) },
                     onAutofill = { onAutofill(list) },
                     onRefreshMal = { onRefreshMal(list) },
+                    onSetEpisodeDays = { onSetEpisodeDays(list, it) },
                     onLock = { onLockCollection(list) },
                     onUnlock = { onUnlockCollection(list) },
                     onRelockForSession = { onRelockForSession(list) },
@@ -1662,6 +1666,7 @@ private fun CollectionCard(
     onEditMal: () -> Unit,
     onAutofill: () -> Unit,
     onRefreshMal: () -> Unit,
+    onSetEpisodeDays: (Boolean) -> Unit = {},
     onLock: () -> Unit,
     onUnlock: () -> Unit,
     onRelockForSession: () -> Unit,
@@ -1790,6 +1795,7 @@ private fun CollectionCard(
                 val subtitle = buildList {
                     add("$count image${if (count != 1) "s" else ""}")
                     when {
+                        list.malWatching?.follow == com.chrisalvis.rotato.data.MalFollow.SEASON -> add("this season's top shows")
                         list.isMalWatching -> add("follows MAL Watching")
                         list.isMalManaged -> add("from MyAnimeList")
                         list.isSmartCollection -> add("smart")
@@ -1846,9 +1852,18 @@ private fun CollectionCard(
                     if (list.isMalWatching) {
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text("Sync with MAL Watching") },
+                            text = { Text("Sync with MyAnimeList") },
                             onClick = { onRefreshMal(); showMoreMenu = false },
                             leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) }
+                        )
+                        val episodeDays = list.malWatching?.episodeDays == true
+                        DropdownMenuItem(
+                            text = { Text("Episode days") },
+                            onClick = { onSetEpisodeDays(!episodeDays); showMoreMenu = false },
+                            leadingIcon = {
+                                if (episodeDays) Icon(Icons.Default.Check, contentDescription = null)
+                                else Spacer(Modifier.size(24.dp))
+                            }
                         )
                     }
                     if (list.isMalManaged) {
