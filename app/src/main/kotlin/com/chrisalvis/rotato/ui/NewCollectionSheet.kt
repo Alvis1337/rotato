@@ -47,6 +47,7 @@ internal fun NewCollectionSheet(
     onSmart: () -> Unit,
     onAnime: () -> Unit,
     onSyncAnime: () -> Unit,
+    onWatching: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -74,6 +75,14 @@ internal fun NewCollectionSheet(
                        else "Connect MyAnimeList in Settings › Integrations, then turn any show you've watched into a collection.",
                 onClick = onAnime,
             )
+            if (malConnected) {
+                KindRow(
+                    icon = Icons.Default.Sync,
+                    title = "Follows what I'm watching",
+                    body = "Gathers art for every show on your MyAnimeList Watching list, adds shows as you start them and drops them when you finish.",
+                    onClick = onWatching,
+                )
+            }
             if (managedMalCount > 0) {
                 TextButton(onClick = onSyncAnime) {
                     Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))

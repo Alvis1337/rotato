@@ -28,16 +28,17 @@ suspend fun applyWallpaperFile(context: Context, file: File, recordAsCurrent: Bo
         WallpaperTarget.LOCK_ONLY -> WallpaperManager.FLAG_LOCK
         WallpaperTarget.BOTH -> WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
     }
-    val screenBitmap = if (pair != null) {
-        pair.bitmap
+    val (screenBitmap, focus) = if (pair != null) {
+        pair.bitmap to null
     } else {
         val bitmap = loadScaledBitmap(context, file.absolutePath) ?: return "Could not load image"
-        fitWallpaperBitmap(bitmap, settings.wallpaperFit, wallpaperTargetSize(context)).also { bitmap.recycle() }
+        fitWithFocus(bitmap, settings.wallpaperFit, wallpaperTargetSize(context), FocusPoints.get(context, file))
+            .also { bitmap.recycle() }
     }
     try {
         setWallpaperBitmap(
             context, WallpaperManager.getInstance(context), screenBitmap, flags,
-            settings.wallpaperFit, settings.wallpaperEffects, crops = pair?.crops,
+            settings.wallpaperFit, settings.wallpaperEffects, crops = pair?.crops, focus = focus,
         )
     } finally {
         screenBitmap.recycle()

@@ -412,6 +412,7 @@ fun BrowseScreen(
             onSmart = { showCreateMenu = false; createSmart = true; vm.showCreateDialog() },
             onAnime = { showCreateMenu = false; showCreateMalDialog = true },
             onSyncAnime = { showCreateMenu = false; vm.syncManagedMalCollections() },
+            onWatching = { showCreateMenu = false; vm.createWatchingCollection() },
             onDismiss = { showCreateMenu = false },
         )
     }
@@ -1789,6 +1790,7 @@ private fun CollectionCard(
                 val subtitle = buildList {
                     add("$count image${if (count != 1) "s" else ""}")
                     when {
+                        list.isMalWatching -> add("follows MAL Watching")
                         list.isMalManaged -> add("from MyAnimeList")
                         list.isSmartCollection -> add("smart")
                         !list.useAsRotation -> add("not rotating")
@@ -1839,6 +1841,14 @@ private fun CollectionCard(
                             text = { Text("Autofill (25)") },
                             onClick = { onAutofill(); showMoreMenu = false },
                             leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null) }
+                        )
+                    }
+                    if (list.isMalWatching) {
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Sync with MAL Watching") },
+                            onClick = { onRefreshMal(); showMoreMenu = false },
+                            leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) }
                         )
                     }
                     if (list.isMalManaged) {

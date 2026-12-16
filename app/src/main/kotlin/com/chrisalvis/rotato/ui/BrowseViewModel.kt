@@ -828,7 +828,46 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /** Makes (or opens, if there is one) the collection that follows the MAL Watching list. */
+    fun createWatchingCollection(perShow: Int = 10, addToRotation: Boolean = true) {
+        viewModelScope.launch {
+            _allLists.value.firstOrNull { it.isMalWatching }?.let { existing ->
+                _selectedListId.update { existing.id }
+                syncWatchingCollection(existing)
+                return@launch
+            }
+            val names = _allLists.value.mapTo(HashSet()) { it.name.lowercase() }
+            val name = generateSequence(1) { it + 1 }.map { if (it == 1) "Watching" else "Watching $it" }
+                .first { it.lowercase() !in names }
+            val list = localLists.createList(name = name, useAsRotation = addToRotation)
+            if (list == null) {
+                _fetchFillResult.emit("Couldn't create the Watching collection")
+                return@launch
+            }
+            localLists.setMalWatching(list.id, com.chrisalvis.rotato.data.MalWatchingConfig(perShow = perShow.coerceIn(1, 100)))
+            _selectedListId.update { list.id }
+            syncWatchingCollection(list)
+        }
+    }
+
+    private suspend fun syncWatchingCollection(list: LocalList) {
+        _fetchFillLoading.update { true }
+        try {
+            val outcome = com.chrisalvis.rotato.data.MalWatchingSync.sync(app, list.id)
+            _fetchFillResult.emit(outcome.message(list.name))
+        } catch (e: Exception) {
+            Log.e("BrowseViewModel", "Watching sync failed", e)
+            _fetchFillResult.emit("Couldn't sync with MyAnimeList: ${e.message ?: "unknown error"}")
+        } finally {
+            _fetchFillLoading.update { false }
+        }
+    }
+
     fun refreshManagedMalCollection(list: LocalList) {
+        if (list.isMalWatching) {
+            viewModelScope.launch { syncWatchingCollection(list) }
+            return
+        }
         if (!list.isMalManaged) return
         viewModelScope.launch {
             _fetchFillLoading.update { true }

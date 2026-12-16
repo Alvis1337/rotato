@@ -163,7 +163,7 @@ fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, canvas: WallpaperCanvas):
  * to [fitW] (the narrowest screen) so it isn't cut off there. Always returns a new bitmap
  * (never [src] itself), so the caller can safely recycle [src] afterwards.
  */
-fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, targetW: Int, targetH: Int, fitW: Int = targetW): Bitmap {
+fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, targetW: Int, targetH: Int, fitW: Int = targetW, focusOverride: PointF? = null): Bitmap {
     val out = when (fit) {
         WallpaperFit.STRETCH -> Bitmap.createScaledBitmap(src, targetW, targetH, true)
         WallpaperFit.FIT -> {
@@ -182,7 +182,7 @@ fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, targetW: Int, targetH: In
             val scale = maxOf(targetW.toFloat() / src.width, targetH.toFloat() / src.height)
             val scaledW = (src.width * scale).roundToInt().coerceAtLeast(targetW)
             val scaledH = (src.height * scale).roundToInt().coerceAtLeast(targetH)
-            val focus = if (fit == WallpaperFit.SMART) findFocusPoint(src) else PointF(0.5f, 0.5f)
+            val focus = focusOverride ?: if (fit == WallpaperFit.SMART) findFocusPoint(src) else PointF(0.5f, 0.5f)
             val scaled = scaleSmooth(src, scaledW, scaledH)
             val srcX = (focus.x * scaledW - targetW / 2f).roundToInt().coerceIn(0, scaledW - targetW)
             val srcY = (focus.y * scaledH - targetH / 2f).roundToInt().coerceIn(0, scaledH - targetH)
@@ -199,6 +199,43 @@ fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, targetW: Int, targetH: In
 }
 
 /**
+ * [fitWallpaperBitmap] around a focus point the user chose for this image ([FocusPoints]), when
+ * there is one. Returns the canvas and where that point landed on it, for [setWallpaperBitmap]'s
+ * per-screen crops; the point is null when there's no saved focus (smart crop decides as usual).
+ */
+fun fitWithFocus(src: Bitmap, fit: WallpaperFit, canvas: WallpaperCanvas, focus: PointF?): Pair<Bitmap, PointF?> {
+    if (focus == null || fit == WallpaperFit.STRETCH) return fitWallpaperBitmap(src, fit, canvas) to null
+    val bmp = fitWallpaperBitmap(src, fit, canvas.width, canvas.height, canvas.narrowestWidth, focus)
+    return bmp to focusOnCanvas(src.width, src.height, fit, canvas.width, canvas.height, canvas.narrowestWidth, focus)
+}
+
+/** Where [focus] (fractions of a [srcW]x[srcH] image) ends up on the canvas [fitWallpaperBitmap] makes. */
+internal fun focusOnCanvas(srcW: Int, srcH: Int, fit: WallpaperFit, targetW: Int, targetH: Int, fitW: Int, focus: PointF): PointF =
+    when (fit) {
+        WallpaperFit.STRETCH -> PointF(focus.x, focus.y)
+        WallpaperFit.FIT -> {
+            val scale = minOf(fitW.toFloat() / srcW, targetH.toFloat() / srcH)
+            val scaledW = (srcW * scale).roundToInt().coerceIn(1, targetW)
+            val scaledH = (srcH * scale).roundToInt().coerceIn(1, targetH)
+            PointF(
+                ((targetW - scaledW) / 2f + focus.x * scaledW) / targetW,
+                ((targetH - scaledH) / 2f + focus.y * scaledH) / targetH,
+            )
+        }
+        WallpaperFit.FILL, WallpaperFit.SMART -> {
+            val scale = maxOf(targetW.toFloat() / srcW, targetH.toFloat() / srcH)
+            val scaledW = (srcW * scale).roundToInt().coerceAtLeast(targetW)
+            val scaledH = (srcH * scale).roundToInt().coerceAtLeast(targetH)
+            val srcX = (focus.x * scaledW - targetW / 2f).roundToInt().coerceIn(0, scaledW - targetW)
+            val srcY = (focus.y * scaledH - targetH / 2f).roundToInt().coerceIn(0, scaledH - targetH)
+            PointF(
+                ((focus.x * scaledW - srcX) / targetW).coerceIn(0f, 1f),
+                ((focus.y * scaledH - srcY) / targetH).coerceIn(0f, 1f),
+            )
+        }
+    }
+
+/**
  * Sets [bitmap] (rendered with [wallpaperTargetSize]) as the wallpaper for [which].
  *
  * On Android 15+ with multi-crop support, each known screen (folded and unfolded, portrait and
@@ -213,24 +250,31 @@ fun setWallpaperBitmap(
     fit: WallpaperFit = WallpaperFit.FILL,
     effects: WallpaperEffects = WallpaperEffects(),
     crops: Map<Point, Rect>? = null,
+    /** A focus point the user chose, on [bitmap]; used instead of smart crop's guess. */
+    focus: PointF? = null,
 ) {
     if (which and WallpaperManager.FLAG_SYSTEM != 0 && LiveWallpaper.isActive(context)) {
         // Rotato's live wallpaper is on: hand it the image so it can crossfade and reframe it.
         val home = if (effects.isNone) bitmap else applyWallpaperEffects(bitmap, effects)
+        val liveCrops = crops ?: focus?.let { screenCrops(bitmap.width, bitmap.height, knownDisplaySizes(context), it) }
         try {
-            LiveWallpaper.showBitmap(context, home, crops)
+            LiveWallpaper.showBitmap(context, home, liveCrops)
         } finally {
             if (home !== bitmap) home.recycle()
         }
         // A lock screen with its own static wallpaper still gets one; otherwise it shows the live one.
         val lockFlag = which and WallpaperManager.FLAG_LOCK
         val separateLock = lockFlag != 0 && runCatching { wm.getWallpaperId(WallpaperManager.FLAG_LOCK) > 0 }.getOrDefault(false)
-        if (separateLock) setWallpaperBitmap(context, wm, bitmap, lockFlag, fit, effects, crops)
+        if (separateLock) setWallpaperBitmap(context, wm, bitmap, lockFlag, fit, effects, crops, focus)
         return
     }
-    val focus = if (crops == null && fit == WallpaperFit.SMART && Build.VERSION.SDK_INT >= 35) findFocusPoint(bitmap) else PointF(0.5f, 0.5f)
+    val focusPoint = when {
+        crops == null && focus != null -> focus
+        crops == null && fit == WallpaperFit.SMART && Build.VERSION.SDK_INT >= 35 -> findFocusPoint(bitmap)
+        else -> PointF(0.5f, 0.5f)
+    }
     if (effects.isNone) {
-        applyWallpaper(context, wm, bitmap, which, focus, crops)
+        applyWallpaper(context, wm, bitmap, which, focusPoint, crops)
         return
     }
     val styled = applyWallpaperEffects(bitmap, effects)
@@ -240,10 +284,10 @@ fun setWallpaperBitmap(
         if (effects.onLockScreen || lockFlag == 0 || homeFlag == 0) {
             // Lock-only targets get effects only when asked to.
             val image = if (homeFlag == 0 && !effects.onLockScreen) bitmap else styled
-            applyWallpaper(context, wm, image, which, focus, crops)
+            applyWallpaper(context, wm, image, which, focusPoint, crops)
         } else {
-            applyWallpaper(context, wm, styled, homeFlag, focus, crops)
-            applyWallpaper(context, wm, bitmap, lockFlag, focus, crops)
+            applyWallpaper(context, wm, styled, homeFlag, focusPoint, crops)
+            applyWallpaper(context, wm, bitmap, lockFlag, focusPoint, crops)
         }
     } finally {
         styled.recycle()

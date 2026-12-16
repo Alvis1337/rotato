@@ -214,6 +214,8 @@ class LocalListsPreferences(private val context: Context) {
 
     suspend fun setMalConfig(listId: String, config: MalCollectionConfig?) { updateList(listId) { it.copy(malConfig = config) } }
 
+    suspend fun setMalWatching(listId: String, config: MalWatchingConfig?) { updateList(listId) { it.copy(malWatching = config) } }
+
     /**
      * [explicit] marks a save the user made themselves; only that lets a Library-linked collection
      * bring back an image they deleted from the Library (automatic fills must not).
@@ -355,6 +357,7 @@ class LocalListsPreferences(private val context: Context) {
                 rotationIntervalMinutes = o.takeIf { it.has("rotationIntervalMinutes") }?.optInt("rotationIntervalMinutes"),
                 lastRotationMs = o.optLong("lastRotationMs", 0L),
                 blurExempt = o.optBoolean("blurExempt", false),
+                malWatching = parseMalWatching(o.optJSONObject("malWatching")),
             )
         }
     } catch (_: Exception) { emptyList() }
@@ -378,6 +381,7 @@ class LocalListsPreferences(private val context: Context) {
                             put("excludeAny", JSONArray(l.smartRule.excludeAny))
                         })
                     }
+                    l.malWatching?.let { put("malWatching", malWatchingJson(it)) }
                     l.rotationIntervalMinutes?.let { put("rotationIntervalMinutes", it) }
                     if (l.lastRotationMs > 0L) put("lastRotationMs", l.lastRotationMs)
                     if (l.malConfig != null && l.malConfig.animeTitle.isNotBlank()) {
@@ -448,4 +452,23 @@ class LocalListsPreferences(private val context: Context) {
                 })
             }
         }.toString()
+}
+
+internal fun malWatchingJson(c: MalWatchingConfig): JSONObject = JSONObject().apply {
+    put("perShow", c.perShow)
+    put("shows", JSONObject().also { o -> c.shows.forEach { (title, tag) -> o.put(title, tag) } })
+    if (c.lastSyncMs > 0L) put("lastSyncMs", c.lastSyncMs)
+}
+
+internal fun parseMalWatching(o: JSONObject?): MalWatchingConfig? {
+    if (o == null) return null
+    val showsObj = o.optJSONObject("shows")
+    val shows = buildMap {
+        showsObj?.keys()?.forEach { title -> showsObj.optString(title).takeIf { it.isNotBlank() }?.let { put(title, it) } }
+    }
+    return MalWatchingConfig(
+        perShow = o.optInt("perShow", 10).coerceIn(1, 100),
+        shows = shows,
+        lastSyncMs = o.optLong("lastSyncMs", 0L),
+    )
 }

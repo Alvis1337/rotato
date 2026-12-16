@@ -1310,6 +1310,7 @@ private fun ImagePreviewDialog(
             imageUrl = f.toURI().toString(),
             onSet = { onSetWallpaper(f); screenPreviewFor = null },
             onDismiss = { screenPreviewFor = null },
+            focusFile = f.takeUnless { com.chrisalvis.rotato.live.LiveWallpaper.isVideoFile(it) },
         )
     }
     val coroutineScope = rememberCoroutineScope()

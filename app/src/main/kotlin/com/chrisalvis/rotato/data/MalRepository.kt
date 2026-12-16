@@ -144,6 +144,20 @@ class MalRepository(private val context: Context) {
         }
     }
 
+    /** Just the shows on the Watching list, whatever statuses the anime picker is set to show. */
+    suspend fun fetchWatching(): Result<List<MalAnimeEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = prefs.accessToken.first()
+            check(token.isNotBlank()) { "Not authenticated" }
+            val result = fetchAnimeListWithToken(token, setOf("watching"))
+            if (result.isFailure && result.exceptionOrNull()?.message == "TOKEN_EXPIRED") {
+                fetchAnimeListWithToken(refreshAccessToken().getOrThrow(), setOf("watching")).getOrThrow()
+            } else {
+                result.getOrThrow()
+            }
+        }
+    }
+
     private fun fetchAnimeListWithToken(token: String, statuses: Set<String>): Result<List<MalAnimeEntry>> = runCatching {
         val entries = mutableListOf<MalAnimeEntry>()
         for (status in statuses) {

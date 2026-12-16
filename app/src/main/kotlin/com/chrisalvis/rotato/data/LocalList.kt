@@ -70,6 +70,17 @@ data class MalCollectionConfig(
     }
 }
 
+/**
+ * A collection that follows the MyAnimeList Watching list: shows get [perShow] images when you
+ * start them, and their images go when they leave the list. [shows] maps each MAL title it has
+ * filled for to the series tag it searched, which is also how its images are found again.
+ */
+data class MalWatchingConfig(
+    val perShow: Int = 10,
+    val shows: Map<String, String> = emptyMap(),
+    val lastSyncMs: Long = 0L,
+)
+
 data class LocalList(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -90,7 +101,10 @@ data class LocalList(
     val lastRotationMs: Long = 0L,
     /** When true, NSFW blur is skipped for every wallpaper in this collection — a per-collection "don't ask again". */
     val blurExempt: Boolean = false,
+    /** Non-null for the collection that follows the MAL Watching list. */
+    val malWatching: MalWatchingConfig? = null,
 ) {
+    val isMalWatching: Boolean get() = malWatching != null
     val isSmartCollection: Boolean get() = smartRule != null && !smartRule.isEmpty
     val isMalManaged: Boolean get() = malConfig?.animeTitle?.isNotBlank() == true
 }

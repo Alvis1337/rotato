@@ -6,6 +6,7 @@ import android.app.WallpaperManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.os.BatteryManager
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -36,7 +37,8 @@ import com.chrisalvis.rotato.data.WallpaperHistoryItem
 import com.chrisalvis.rotato.data.ScreenRotationTarget
 import com.chrisalvis.rotato.data.WallpaperTarget
 import com.chrisalvis.rotato.data.historyFromJson
-import com.chrisalvis.rotato.data.fitWallpaperBitmap
+import com.chrisalvis.rotato.data.FocusPoints
+import com.chrisalvis.rotato.data.fitWithFocus
 import com.chrisalvis.rotato.data.setWallpaperBitmap
 import com.chrisalvis.rotato.data.loadScaledBitmap
 import com.chrisalvis.rotato.data.foldPairWallpaperFor
@@ -313,8 +315,14 @@ class WallpaperWorker(
             val wallpaperManager = WallpaperManager.getInstance(applicationContext)
             val target = wallpaperTargetSize(applicationContext)
 
-            fun scaleBitmap(bitmap: Bitmap): Bitmap =
-                fitWallpaperBitmap(bitmap, settings.wallpaperFit, target)
+            // A focus point set by hand in the preview wins over smart crop for that image.
+            var homeFocus: PointF? = null
+            var lockFocus: PointF? = null
+            fun scaleBitmap(bitmap: Bitmap, file: File, lock: Boolean = false): Bitmap {
+                val (fitted, focus) = fitWithFocus(bitmap, settings.wallpaperFit, target, FocusPoints.get(applicationContext, file))
+                if (lock) lockFocus = focus else homeFocus = focus
+                return fitted
+            }
 
             // A fold-paired image brings its partner along: one for the cover screen, one for
             // the inner screen, combined into a single wallpaper with per-screen crops.
@@ -328,7 +336,7 @@ class WallpaperWorker(
                         prefs.addRotationError(RotationError(errorType, "Could not load: ${targetFile.name}"))
                         return Result.failure()
                     }
-                scaleBitmap(homeBitmap).also { homeBitmap.recycle() }
+                scaleBitmap(homeBitmap, targetFile).also { homeBitmap.recycle() }
             }
 
             val isTargetNsfw = prefs.nsfwFileNames.first().contains(targetFile.name)
@@ -337,25 +345,25 @@ class WallpaperWorker(
 
             try {
                 when (effectiveTarget) {
-                    WallpaperTarget.HOME_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops)
-                    WallpaperTarget.LOCK_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops)
+                    WallpaperTarget.HOME_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
+                    WallpaperTarget.LOCK_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
                     WallpaperTarget.BOTH -> {
                         if (hasPerScreen && lockTargetFile != targetFile && pairCrops == null) {
-                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops)
+                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
                             val lockBitmap = loadScaledBitmap(applicationContext, lockTargetFile.absolutePath)
                             if (lockBitmap != null) {
-                                val lockScreenBitmap = scaleBitmap(lockBitmap)
+                                val lockScreenBitmap = scaleBitmap(lockBitmap, lockTargetFile, lock = true)
                                 lockBitmap.recycle()
-                                try { setWallpaperBitmap(applicationContext, wallpaperManager, lockScreenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops) }
+                                try { setWallpaperBitmap(applicationContext, wallpaperManager, lockScreenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, lockFocus) }
                                 finally { lockScreenBitmap.recycle() }
                             } else {
                                 // Lock image unreadable — fall back to home screen image and record a warning
                                 val errorType = if (lockTargetFile.exists()) RotationErrorType.IMAGE_CORRUPT else RotationErrorType.IMAGE_MISSING
                                 prefs.addRotationError(RotationError(errorType, "Lock screen image unavailable: ${lockTargetFile.name}"))
-                                setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops)
+                                setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
                             }
                         } else {
-                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops)
+                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
                         }
                     }
                 }
@@ -417,6 +425,15 @@ class WallpaperWorker(
                 } catch (e: Exception) {
                     android.util.Log.e("WallpaperWorker", "autoRefill failed", e)
                 }
+            }
+
+            // Collections that follow the MAL Watching list catch up every few hours.
+            try {
+                com.chrisalvis.rotato.data.MalWatchingSync.syncDue(applicationContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("WallpaperWorker", "Watching sync failed", e)
             }
 
             prefs.setLastSkipReason(null)

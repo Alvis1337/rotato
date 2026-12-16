@@ -77,6 +77,7 @@ suspend fun buildBackupJson(context: Context): String {
                         put("excludeAny", JSONArray(rule.excludeAny))
                     })
                 }
+                l.malWatching?.let { put("malWatching", malWatchingJson(it)) }
                 l.malConfig?.let { config ->
                     put("malConfig", JSONObject().apply {
                         put("animeTitle", config.animeTitle)
@@ -170,6 +171,7 @@ fun LocalList.withBackupSettings(o: JSONObject): LocalList {
         blurExempt = o.optBoolean("blurExempt", blurExempt),
         smartRule = rule ?: smartRule,
         rotationIntervalMinutes = if (o.has("rotationIntervalMinutes")) o.optInt("rotationIntervalMinutes") else rotationIntervalMinutes,
+        malWatching = parseMalWatching(o.optJSONObject("malWatching")) ?: malWatching,
     )
 }
 

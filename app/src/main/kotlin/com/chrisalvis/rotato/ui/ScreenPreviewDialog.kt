@@ -52,6 +52,10 @@ import androidx.compose.ui.unit.sp
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import com.chrisalvis.rotato.data.FocusPoints
 import com.chrisalvis.rotato.data.findFocusPoint
 import com.chrisalvis.rotato.data.focusedCrop
 import com.chrisalvis.rotato.data.imageSourceFor
@@ -62,18 +66,23 @@ import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
-private class PreviewImage(val bitmap: Bitmap, val focus: PointF)
+/** [focus] is smart crop's guess; [saved] is a focus point set by hand for this image, if any. */
+private class PreviewImage(val bitmap: Bitmap, val focus: PointF, val saved: PointF?)
 
 /**
  * "Try it on": the image full screen, framed the way smart crop would set it, under a lock screen
  * clock or a home screen's icons. On a foldable either screen can be previewed. Nothing is set
  * until the user taps Set.
+ *
+ * With [focusFile] (a Library image) the picture can be dragged to choose what stays in view.
+ * That focus point is saved for the image and used whenever it becomes the wallpaper.
  */
 @Composable
 internal fun ScreenPreviewDialog(
     imageUrl: String,
     onSet: (() -> Unit)?,
     onDismiss: () -> Unit,
+    focusFile: java.io.File? = null,
 ) {
     val context = LocalContext.current
     val screens = remember { knownDisplaySizes(context).sortedBy { it.width.toFloat() / it.height } }
@@ -89,7 +98,22 @@ internal fun ScreenPreviewDialog(
             )
             val bmp = ((result as? SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                 ?: return@withContext null
-            PreviewImage(bmp, runCatching { findFocusPoint(bmp) }.getOrDefault(PointF(0.5f, 0.5f)))
+            PreviewImage(
+                bmp,
+                runCatching { findFocusPoint(bmp) }.getOrDefault(PointF(0.5f, 0.5f)),
+                focusFile?.let { FocusPoints.get(context, it) },
+            )
+        }
+    }
+    // The focus dragged to in this preview, and whether a saved one was reset to automatic.
+    var edited by remember(image) { mutableStateOf<PointF?>(null) }
+    var resetToAuto by remember(image) { mutableStateOf(false) }
+    val savedFocus = image?.saved?.takeUnless { resetToAuto }
+    fun saveFocus() {
+        val f = focusFile ?: return
+        when {
+            edited != null -> FocusPoints.set(context, f, edited)
+            resetToAuto -> FocusPoints.set(context, f, null)
         }
     }
     val now = remember { Date() }
@@ -127,7 +151,10 @@ internal fun ScreenPreviewDialog(
                 CircularProgressIndicator(color = Color.White)
             } else {
                 val aspect = screen.width.toFloat() / screen.height
-                TryOnScreen(img, aspect, time, date, homeMode)
+                TryOnScreen(
+                    img, edited ?: savedFocus ?: img.focus, aspect, time, date, homeMode,
+                    onFocusChange = if (focusFile != null) { p -> edited = p } else null,
+                )
             }
 
             AnimatedVisibility(chrome, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
@@ -149,6 +176,21 @@ internal fun ScreenPreviewDialog(
                             screenIndex,
                         ) { screenIndex = it }
                     }
+                    if (focusFile != null && img != null) {
+                        Text(
+                            when {
+                                edited != null -> "Custom focus · not saved yet"
+                                savedFocus != null -> "Custom focus · drag to move it"
+                                else -> "Drag the picture to choose what stays in view"
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.6f))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
             AnimatedVisibility(chrome, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
@@ -159,10 +201,23 @@ internal fun ScreenPreviewDialog(
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 16.dp),
                 ) {
-                    PillButton("Done", filled = false, modifier = Modifier.weight(1f), onClick = onDismiss)
+                    val focusChanged = edited != null || resetToAuto
+                    if (focusFile != null && (edited != null || savedFocus != null)) {
+                        PillButton("Auto", filled = false, modifier = Modifier.weight(1f)) {
+                            edited = null
+                            resetToAuto = image?.saved != null
+                        }
+                    }
+                    if (focusChanged) {
+                        PillButton("Save focus", filled = onSet == null, modifier = Modifier.weight(1.5f)) {
+                            saveFocus(); onDismiss()
+                        }
+                    } else {
+                        PillButton("Done", filled = false, modifier = Modifier.weight(1f), onClick = onDismiss)
+                    }
                     if (onSet != null) {
                         PillButton("Set wallpaper", filled = true, enabled = image != null, modifier = Modifier.weight(2f)) {
-                            onSet(); onDismiss()
+                            saveFocus(); onSet(); onDismiss()
                         }
                     }
                 }
@@ -221,9 +276,37 @@ private fun PillButton(label: String, filled: Boolean, modifier: Modifier = Modi
  * letterboxed as a phone-shaped frame when previewing the other screen of a foldable.
  */
 @Composable
-private fun TryOnScreen(img: PreviewImage, aspect: Float, time: String, date: String, home: Boolean) {
-    val crop = remember(img, aspect) { focusedCrop(img.bitmap.width, img.bitmap.height, aspect, img.focus) }
+private fun TryOnScreen(
+    img: PreviewImage,
+    focus: PointF,
+    aspect: Float,
+    time: String,
+    date: String,
+    home: Boolean,
+    onFocusChange: ((PointF) -> Unit)? = null,
+) {
+    val crop = remember(img, aspect, focus) { focusedCrop(img.bitmap.width, img.bitmap.height, aspect, focus) }
     val bitmap = remember(img) { img.bitmap.asImageBitmap() }
+    val currentCrop by rememberUpdatedState(crop)
+    val currentOnFocus by rememberUpdatedState(onFocusChange)
+    // Dragging moves the picture under the screen, so the focus moves the other way. It starts
+    // from the middle of what's shown, so there's no dead zone where the crop is at an edge.
+    val dragModifier = if (onFocusChange == null) Modifier else Modifier.pointerInput(img) {
+        var fx = 0f
+        var fy = 0f
+        detectDragGestures(
+            onDragStart = {
+                fx = currentCrop.exactCenterX() / img.bitmap.width
+                fy = currentCrop.exactCenterY() / img.bitmap.height
+            },
+        ) { change, drag ->
+            change.consume()
+            val c = currentCrop
+            fx = (fx - drag.x * c.width() / size.width / img.bitmap.width).coerceIn(0f, 1f)
+            fy = (fy - drag.y * c.height() / size.height / img.bitmap.height).coerceIn(0f, 1f)
+            currentOnFocus?.invoke(PointF(fx, fy))
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val windowAspect = maxWidth / maxHeight
         val fills = kotlin.math.abs(windowAspect - aspect) < 0.03f
@@ -232,7 +315,7 @@ private fun TryOnScreen(img: PreviewImage, aspect: Float, time: String, date: St
                 .then(if (fills) Modifier.fillMaxSize() else Modifier.padding(horizontal = 16.dp, vertical = 120.dp).aspectRatio(aspect))
                 .then(if (fills) Modifier else Modifier.clip(RoundedCornerShape(20.dp)).border(3.dp, Color(0xFF2A2A2A), RoundedCornerShape(20.dp)))
         ) {
-            Canvas(Modifier.fillMaxSize()) {
+            Canvas(Modifier.fillMaxSize().then(dragModifier)) {
                 drawImage(
                     bitmap,
                     srcOffset = IntOffset(crop.left, crop.top),
