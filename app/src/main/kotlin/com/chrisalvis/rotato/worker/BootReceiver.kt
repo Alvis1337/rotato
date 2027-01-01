@@ -12,7 +12,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.workDataOf
 import androidx.work.WorkManager
 import com.chrisalvis.rotato.data.RotatoPreferences
-import com.chrisalvis.rotato.data.SchedulePreferences
 import com.chrisalvis.rotato.ui.HomeViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,8 +31,7 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 // Schedules work independently of the interval rotation toggle, so re-arm
                 // their alarms before bailing out on a disabled rotation.
-                val schedEntries = SchedulePreferences(context).entries.first()
-                ScheduleManager.scheduleAll(context, schedEntries)
+                ScheduleReceiver.rearmAll(context)
                 UnfoldWatcherService.sync(context, prefs.rotateOnUnfold.first())
                 ChargingTriggerWorker.sync(context, prefs.chargingTriggerEnabled.first())
                 com.chrisalvis.rotato.data.PlaceRules.register(context)

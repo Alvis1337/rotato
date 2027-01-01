@@ -29,8 +29,7 @@ object ZerochanEngine : PluginEngine() {
     ): BrainrotWallpaper? {
         if (!canServe(manifest, nsfw, source)) return null
         val base = baseUrl(manifest, source)
-        val items = search(base, query, (1..MAX_PAGE).random())?.takeIf { it.length() > 0 }
-            ?: search(base, query, 1) ?: return null
+        val items = searchRandomPage(base, query) ?: return null
         val match = pickFiltered(items, filters, exclude) {
             itemId(it) to (it.optInt("width") to it.optInt("height"))
         } ?: return null
@@ -48,8 +47,7 @@ object ZerochanEngine : PluginEngine() {
     ): List<BrainrotWallpaper> {
         if (!canServe(manifest, nsfw, source)) return emptyList()
         val base = baseUrl(manifest, source)
-        val items = search(base, query, (1..MAX_PAGE).random())?.takeIf { it.length() > 0 }
-            ?: search(base, query, 1) ?: return emptyList()
+        val items = searchRandomPage(base, query) ?: return emptyList()
         val candidates = (0 until items.length()).mapNotNull { i ->
             val item = items.optJSONObject(i) ?: return@mapNotNull null
             val id = itemId(item)
@@ -61,6 +59,27 @@ object ZerochanEngine : PluginEngine() {
         return coroutineScope {
             candidates.map { item -> async { buildWallpaper(base, item, manifest) } }.awaitAll().filterNotNull()
         }
+    }
+
+    /** Highest page worth asking for, per search, learned from pages that came back empty. */
+    private val lastPage = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * A random page of [query]'s results. Most tags have far fewer than [MAX_PAGE] pages; a guess
+     * past the end used to fall back to page 1, so those tags showed the same 20 images every time.
+     */
+    private suspend fun searchRandomPage(base: String, query: String): JSONArray? {
+        val key = "$base|$query"
+        repeat(4) {
+            val upTo = lastPage[key] ?: MAX_PAGE
+            if (upTo <= 1) return@repeat
+            val page = (1..upTo).random()
+            search(base, query, page)?.takeIf { it.length() > 0 }?.let { return it }
+            if (FetchTrouble.current.get()?.lastFailed == true) return null
+            // Halve rather than step back one: the end is usually much nearer the front.
+            lastPage[key] = (page / 2).coerceAtLeast(1)
+        }
+        return search(base, query, 1)
     }
 
     private suspend fun search(base: String, query: String, page: Int): JSONArray? = onIO {

@@ -68,7 +68,14 @@ object NowPlaying {
     }.getOrDefault(emptyList())
 
     /** True while the wallpaper on screen is a now playing one, so rotation holds off. */
-    fun isShowing(context: Context) = enabled(context) && sp(context).getBoolean(KEY_SHOWING, false)
+    fun isShowing(context: Context): Boolean {
+        if (!enabled(context) || !sp(context).getBoolean(KEY_SHOWING, false)) return false
+        if (hasAccess(context)) return true
+        // Notification access was taken away while music played, so the "music stopped" that
+        // would clear this never comes; rotation used to stay paused for good.
+        sp(context).edit().putBoolean(KEY_SHOWING, false).remove(KEY_SHOWN).apply()
+        return false
+    }
 
     /** The artist heard most recently, offered in Tools for a new rule. */
     fun lastArtist(context: Context): String = sp(context).getString(KEY_LAST_ARTIST, "").orEmpty()
@@ -154,7 +161,7 @@ object NowPlaying {
         if (!store.getBoolean(KEY_SHOWING, false)) return@withLock
         if (!force && !enabled(context)) return@withLock
         store.edit().putBoolean(KEY_SHOWING, false).remove(KEY_SHOWN).apply()
-        // Album art is never pushed onto the applied list, so its last entry is the one from before.
+        // Nothing set by this mode is pushed onto the applied list, so its last entry is the one from before.
         val previous = RotatoPreferences(context).appliedWallpaperPaths.first().lastOrNull()?.let(::File)
         val restored = previous != null && previous.exists() &&
             runCatching { applyWallpaperFile(context, previous, recordAsCurrent = false) == null }.getOrDefault(false)
@@ -183,8 +190,9 @@ object NowPlaying {
             val history = WallpaperHistoryItem(
                 thumbUrl = entry.thumbUrl, sampleUrl = entry.sampleUrl, fullUrl = entry.fullUrl,
                 source = entry.source, timestamp = System.currentTimeMillis(), tags = entry.tags, pageUrl = entry.pageUrl,
+                isNsfw = entry.isNsfw,
             )
-            if (applyWallpaperFromUrl(context, url, entry.isNsfw, history) == null) return true
+            if (applyWallpaperFromUrl(context, url, entry.isNsfw, history, recordAsCurrent = false) == null) return true
         }
         return false
     }

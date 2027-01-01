@@ -10,7 +10,9 @@ data class WallpaperHistoryItem(
     val source: String,
     val timestamp: Long,
     val tags: List<String> = emptyList(),
-    val pageUrl: String = ""
+    val pageUrl: String = "",
+    /** False on entries recorded before this was kept; History also checks the saved images. */
+    val isNsfw: Boolean = false,
 )
 
 fun List<WallpaperHistoryItem>.toJson(): String = JSONArray().also { arr ->
@@ -23,6 +25,7 @@ fun List<WallpaperHistoryItem>.toJson(): String = JSONArray().also { arr ->
             put("timestamp", item.timestamp)
             put("tags", JSONArray().also { ta -> item.tags.forEach { ta.put(it) } })
             put("pageUrl", item.pageUrl)
+            if (item.isNsfw) put("isNsfw", true)
         })
     }
 }.toString()
@@ -39,7 +42,8 @@ fun historyFromJson(json: String): List<WallpaperHistoryItem> = try {
             source = o.optString("source"),
             timestamp = o.optLong("timestamp"),
             tags = tags,
-            pageUrl = o.optString("pageUrl", "")
+            pageUrl = o.optString("pageUrl", ""),
+            isNsfw = o.optBoolean("isNsfw", false),
         )
     }
 } catch (_: Exception) { emptyList() }

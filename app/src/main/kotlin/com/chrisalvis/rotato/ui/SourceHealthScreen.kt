@@ -95,8 +95,8 @@ private fun SourceHealthCard(
     onTest: () -> Unit,
 ) {
     val status = when {
+        health?.isFailing == true -> "❌"
         (health?.lastSuccess ?: 0L) > 0L -> "✅"
-        health?.lastError != null -> "❌"
         else -> "⚠️"
     }
 
@@ -127,9 +127,9 @@ private fun SourceHealthCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!health?.lastError.isNullOrBlank()) {
+            if (health?.isFailing == true && !health.lastError.isNullOrBlank()) {
                 Text(
-                    text = health?.lastError.orEmpty(),
+                    text = health.lastError.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )

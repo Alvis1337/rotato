@@ -30,6 +30,8 @@ class ContentBlocklist(
     val urls: Set<String>,
     /** Strict mode is on and something is blocked: sources without tags sit out. */
     val skipsUntaggedSources: Boolean = false,
+    /** "source:id" of single images marked Never show. */
+    val keys: Set<String> = emptySet(),
 ) {
     /** False for a source whose posts can't be checked against Never tags while strict mode is on. */
     fun allowsSource(manifest: com.chrisalvis.rotato.data.plugins.PluginManifest): Boolean =
@@ -43,7 +45,8 @@ class ContentBlocklist(
     fun blocks(wp: BrainrotWallpaper): Boolean {
         val matched = if (tags.isEmpty()) emptyList() else wp.tags.map(::normalizeTag).filter { it in tags }
         val byUrl = urls.isNotEmpty() && (wp.fullUrl in urls || wp.thumbUrl in urls)
-        if (matched.isEmpty() && !byUrl) return false
+        val byKey = keys.isNotEmpty() && "${wp.source}:${wp.id}" in keys
+        if (matched.isEmpty() && !byUrl && !byKey) return false
         BlockedImageGate.record(wp, matched)
         return true
     }
@@ -64,9 +67,10 @@ class ContentBlocklist(
             val urls = prefs.blockedUrls.first()
             // Saved images stay the user's call: the gate never refuses one, even with a Never tag.
             SavedImageUrls.awaitWatching(context)
-            BlockedImageGate.update(tags, urls)
+            val keys = prefs.blockedImageKeys.first()
+            BlockedImageGate.update(tags, urls, keys)
             val strict = prefs.strictNeverSources.first() && tags.isNotEmpty()
-            return ContentBlocklist(tags, urls, strict)
+            return ContentBlocklist(tags, urls, strict, keys)
         }
     }
 }
@@ -126,9 +130,12 @@ private object SavedImageUrls {
 object BlockedImageGate {
     /** Prefix for a reason that is a blocked image URL rather than a tag. */
     private const val BY_URL = "\u0000"
+    /** Prefix for a reason that is a blocked post's "source:id". */
+    private const val BY_KEY = "\u0001"
 
     @Volatile private var activeTags: Set<String> = emptySet()
     @Volatile private var activeUrls: Set<String> = emptySet()
+    @Volatile private var activeKeys: Set<String> = emptySet()
     /** Images saved in the Library, which load whatever their tags. */
     @Volatile private var savedUrls: Set<String> = emptySet()
     /** Most URLs remembered at once; past this the least recently used are forgotten first. */
@@ -142,9 +149,10 @@ object BlockedImageGate {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<String>>?) = size > MAX_SEEN
     }
 
-    fun update(tags: Set<String>, urls: Set<String>) {
+    fun update(tags: Set<String>, urls: Set<String>, keys: Set<String>) {
         activeTags = tags
         activeUrls = urls
+        activeKeys = keys
     }
 
     /** Called when the Library changes, not on every page load: canonicalising every URL isn't free. */
@@ -154,7 +162,8 @@ object BlockedImageGate {
 
     fun record(wp: BrainrotWallpaper, matchedTags: List<String>) {
         val reasons = matchedTags.toSet() +
-            listOf(wp.fullUrl, wp.thumbUrl).filter { it.isNotBlank() && it in activeUrls }.map { BY_URL + it }
+            listOf(wp.fullUrl, wp.thumbUrl).filter { it.isNotBlank() && it in activeUrls }.map { BY_URL + it } +
+            listOf("${wp.source}:${wp.id}").filter { it in activeKeys }.map { BY_KEY + it }
         val keys = listOf(wp.thumbUrl, wp.sampleUrl, wp.fullUrl).filter { it.isNotBlank() }.map(::canonical)
         synchronized(seen) {
             keys.forEach { key -> seen[key] = seen[key]?.plus(reasons) ?: reasons }
@@ -171,7 +180,14 @@ object BlockedImageGate {
         val reasons = synchronized(seen) { seen[key] } ?: return false
         val tags = activeTags
         val urls = activeUrls
-        return reasons.any { if (it.startsWith(BY_URL)) it.substring(BY_URL.length) in urls else it in tags }
+        val keys = activeKeys
+        return reasons.any {
+            when {
+                it.startsWith(BY_URL) -> it.substring(BY_URL.length) in urls
+                it.startsWith(BY_KEY) -> it.substring(BY_KEY.length) in keys
+                else -> it in tags
+            }
+        }
     }
 
     val interceptor = Interceptor { chain ->

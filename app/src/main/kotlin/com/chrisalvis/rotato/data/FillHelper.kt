@@ -25,6 +25,8 @@ class FillHelper(private val context: Context) {
         minResolution: MinResolution = MinResolution.ANY,
         aspectRatio: AspectRatio = AspectRatio.ANY,
         useMalFilter: Boolean = false,
+        /** Marks what's added as gathered for this show; see [LocalWallpaperEntry.followTag]. */
+        followTag: String = "",
     ): Int {
         val manifests = pluginRepo.installedManifests.first()
         val allSources = localSources.sources.first()
@@ -71,7 +73,7 @@ class FillHelper(private val context: Context) {
                 for (wp in wallpapers) {
                     if (added >= count) break
                     if (blocklist.blocks(wp)) continue
-                    val ok = localLists.addWallpaper(list.id, wp)
+                    val ok = localLists.addWallpaper(list.id, wp, followTag = followTag)
                     if (ok) { added++; addedThisRound++ }
                 }
             }

@@ -8,9 +8,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import com.chrisalvis.rotato.data.AppErrorLog
-import com.chrisalvis.rotato.data.SchedulePreferences
 import com.chrisalvis.rotato.data.recordDisplaySize
-import com.chrisalvis.rotato.worker.ScheduleManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -89,7 +87,7 @@ class RotatoApp : Application(), ImageLoaderFactory {
                 .collect { runCatching { android.app.backup.BackupManager(this@RotatoApp).dataChanged() } }
         }
         appScope.launch {
-            runCatching { ScheduleManager.scheduleAll(this@RotatoApp, SchedulePreferences(this@RotatoApp).entries.first()) }
+            runCatching { com.chrisalvis.rotato.worker.ScheduleReceiver.rearmAll(this@RotatoApp) }
             UnfoldWatcherService.sync(this@RotatoApp, RotatoPreferences(this@RotatoApp).rotateOnUnfold.first())
             com.chrisalvis.rotato.data.PlaceRules.register(this@RotatoApp)
             runCatching { com.chrisalvis.rotato.worker.DailyPickWorker.sync(this@RotatoApp) }

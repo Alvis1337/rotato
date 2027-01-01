@@ -4,6 +4,7 @@ import com.chrisalvis.rotato.data.BrainrotFilters
 import com.chrisalvis.rotato.data.BrainrotWallpaper
 import com.chrisalvis.rotato.data.LocalSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,6 +27,7 @@ object PluginExecutor {
 
     fun engineFor(manifest: PluginManifest): PluginEngine? = engines[manifest.protocol]
 
+    /** Throws [SourceUnavailableException] when nothing came back because the site didn't answer. */
     suspend fun fetch(
         manifest: PluginManifest,
         source: LocalSource,
@@ -39,11 +41,12 @@ object PluginExecutor {
         // Every searched tag was one this site doesn't have: nothing to show, not everything.
         if (q.isBlank() && query.isNotBlank()) return null
         val f = translateExcludes(manifest, filters)
-        engine.fetch(manifest, source, q, exclude, nsfw, f)?.let { return it }
+        reportingTrouble<BrainrotWallpaper?>({ it == null }) { engine.fetch(manifest, source, q, exclude, nsfw, f) }?.let { return it }
         val resolved = resolveQuery(engine, manifest, source, q) ?: return null
-        return engine.fetch(manifest, source, resolved, exclude, nsfw, f)
+        return reportingTrouble<BrainrotWallpaper?>({ it == null }) { engine.fetch(manifest, source, resolved, exclude, nsfw, f) }
     }
 
+    /** Throws [SourceUnavailableException] when nothing came back because the site didn't answer. */
     suspend fun fetchPage(
         manifest: PluginManifest,
         source: LocalSource,
@@ -57,10 +60,10 @@ object PluginExecutor {
         val q = manifest.translateQuery(query)
         if (q.isBlank() && query.isNotBlank()) return emptyList()
         val f = translateExcludes(manifest, filters)
-        val page = engine.fetchPage(manifest, source, q, exclude, nsfw, f, limit)
+        val page = reportingTrouble<List<BrainrotWallpaper>>({ it.isEmpty() }) { engine.fetchPage(manifest, source, q, exclude, nsfw, f, limit) }
         if (page.isNotEmpty()) return page
         val resolved = resolveQuery(engine, manifest, source, q) ?: return page
-        return engine.fetchPage(manifest, source, resolved, exclude, nsfw, f, limit)
+        return reportingTrouble<List<BrainrotWallpaper>>({ it.isEmpty() }) { engine.fetchPage(manifest, source, resolved, exclude, nsfw, f, limit) }
     }
 
     /** Blocked tags in this site's spelling; ones the site doesn't have are left to the phone. */
@@ -91,8 +94,14 @@ object PluginExecutor {
                     return@map token
                 }
                 val key = "${manifest.id}|${source.baseUrl}|$token"
-                val tag = resolvedTags[key] ?: (pickTag(token, runCatching { engine.lookupTags(manifest, source, token) }.getOrDefault(emptyList())) ?: "")
-                    .also { resolvedTags[key] = it }
+                val tag = resolvedTags[key] ?: run {
+                    val trouble = FetchTrouble()
+                    val found = withContext(FetchTrouble.current.asContextElement(trouble)) {
+                        runCatching { engine.lookupTags(manifest, source, token) }.getOrDefault(emptyList())
+                    }
+                    // A lookup that never got an answer says nothing about the word; ask again next time.
+                    (pickTag(token, found) ?: "").also { if (trouble.reason == null) resolvedTags[key] = it }
+                }
                 if (tag.isNotBlank() && tag != token) { changed = true; tag } else token
             }
         }

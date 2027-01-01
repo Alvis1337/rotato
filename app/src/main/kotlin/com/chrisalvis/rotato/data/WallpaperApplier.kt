@@ -13,15 +13,18 @@ import java.io.File
  */
 suspend fun applyWallpaperFile(context: Context, file: File, recordAsCurrent: Boolean = true): String? {
     val prefs = RotatoPreferences(context)
+    val nsfwHomeOnly = prefs.nsfwHomeOnly.first()
     if (LiveWallpaper.isVideoFile(file)) {
-        playVideoFile(context, file)?.let { return it }
+        val isNsfw = showsNsfw(prefs, file, paired = false)
+        playVideoFile(context, file, isNsfw, hideOnLock = isNsfw && nsfwHomeOnly)?.let { return it }
         if (recordAsCurrent) prefs.pushAppliedWallpaper(file.absolutePath)
         recordShown(context, prefs, file)
         return null
     }
     val settings = prefs.settings.first()
     val pair = foldPairWallpaperFor(context, file, settings.wallpaperFit)
-    val isNsfwHomeOnly = prefs.nsfwHomeOnly.first() && prefs.nsfwFileNames.first().contains(file.name)
+    val isNsfw = showsNsfw(prefs, file, paired = pair != null)
+    val isNsfwHomeOnly = isNsfw && nsfwHomeOnly
     val target = if (isNsfwHomeOnly) WallpaperTarget.HOME_ONLY else settings.wallpaperTarget
     val flags = when (target) {
         WallpaperTarget.HOME_ONLY -> WallpaperManager.FLAG_SYSTEM
@@ -39,6 +42,7 @@ suspend fun applyWallpaperFile(context: Context, file: File, recordAsCurrent: Bo
         setWallpaperBitmap(
             context, WallpaperManager.getInstance(context), screenBitmap, flags,
             settings.wallpaperFit, settings.wallpaperEffects, crops = pair?.crops, focus = focus,
+            nsfw = isNsfw, hideOnLock = isNsfwHomeOnly,
         )
     } finally {
         screenBitmap.recycle()
@@ -52,10 +56,15 @@ suspend fun applyWallpaperFile(context: Context, file: File, recordAsCurrent: Bo
  * Plays a video from the Library through Rotato's live wallpaper, which has to be on. A copy
  * plays, so removing it from the Library doesn't blank the screen. Null on success.
  */
-internal fun playVideoFile(context: Context, file: File): String? {
+internal fun playVideoFile(context: Context, file: File, nsfw: Boolean, hideOnLock: Boolean): String? {
     if (!LiveWallpaper.isActive(context)) return "Turn on the Rotato live wallpaper (Settings › Rotation) to use videos"
     if (!file.exists()) return "Video is missing"
     val dir = File(context.filesDir, "live").apply { mkdirs() }
+    if (file.parentFile == dir) {
+        // Already the live wallpaper's own copy (going Back to a video set straight from a site).
+        LiveWallpaper.showVideo(context, file, nsfw, hideOnLock)
+        return null
+    }
     val copy = File(dir, "video_${System.currentTimeMillis()}.${file.extension.lowercase()}")
     try {
         file.copyTo(copy, overwrite = true)
@@ -64,7 +73,7 @@ internal fun playVideoFile(context: Context, file: File): String? {
         return "Couldn't play the video"
     }
     dir.listFiles { f -> f.name.startsWith("video_") && f != copy }?.forEach { it.delete() }
-    LiveWallpaper.showVideo(context, copy)
+    LiveWallpaper.showVideo(context, copy, nsfw, hideOnLock)
     return null
 }
 
@@ -80,6 +89,7 @@ private suspend fun recordShown(context: Context, prefs: RotatoPreferences, file
             timestamp = System.currentTimeMillis(),
             tags = entry?.tags ?: emptyList(),
             pageUrl = entry?.pageUrl ?: "",
+            isNsfw = entry?.isNsfw == true || file.name in prefs.nsfwFileNames.first(),
         )
     )
 }

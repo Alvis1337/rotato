@@ -181,8 +181,11 @@ object DanbooruEngine : PluginEngine() {
             pageUrl = "$base/posts/$id",
             tags = (post.optString("tag_string_general") + " " +
                     post.optString("tag_string_character") + " " +
-                    post.optString("tag_string_copyright"))
-                .trim().split(' ').filter { it.isNotBlank() }
+                    post.optString("tag_string_copyright") + " " +
+                    // Artist and meta tags too, or a Never on one of them has nothing to match.
+                    post.optString("tag_string_artist") + " " +
+                    post.optString("tag_string_meta"))
+                .split(' ').filter { it.isNotBlank() }
                 .map { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString() },
             isVideo = isVideo,
             isNsfw = nsfw

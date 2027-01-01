@@ -19,11 +19,30 @@ object ScheduleManager {
     }
 
     fun schedule(context: Context, entry: ScheduleEntry) {
-        nextTriggerTime(entry)?.let { setAlarm(context, pendingIntent(context, entry.id), it) }
+        val nextMs = nextTriggerTime(entry)
+        nextMs?.let { setAlarm(context, pendingIntent(context, entry.id), it) }
         val endPi = pendingIntent(context, entry.id, seasonEnd = true)
         val endMs = if (entry.isSeasonal && entry.revertAtEnd) nextSeasonEndTime(entry) else null
         if (endMs != null) setAlarm(context, endPi, endMs) else alarmManager(context).cancel(endPi)
+        armed(context).edit()
+            .putLong(START + entry.id, nextMs ?: 0L)
+            .putLong(END + entry.id, endMs ?: 0L)
+            .apply()
     }
+
+    // When each alarm was set for, so one that never went off can be told from one that isn't due.
+    private const val START = "start_"
+    private const val END = "end_"
+    private fun armed(context: Context) =
+        context.applicationContext.getSharedPreferences("schedule_alarms", Context.MODE_PRIVATE)
+
+    /** True when [entry]'s alarm time has passed without it having run. */
+    fun overdue(context: Context, entry: ScheduleEntry): Boolean =
+        armed(context).getLong(START + entry.id, 0L).let { it in 1..System.currentTimeMillis() && entry.lastFiredMs < it }
+
+    /** The same for the alarm that ends its season. */
+    fun seasonEndOverdue(context: Context, entry: ScheduleEntry): Boolean =
+        armed(context).getLong(END + entry.id, 0L).let { it in 1..System.currentTimeMillis() && entry.lastFiredMs < it }
 
     /** Re-arm only if the entry is still enabled; cancel otherwise. */
     fun scheduleIfEnabled(context: Context, entry: ScheduleEntry) {
@@ -49,6 +68,7 @@ object ScheduleManager {
         val am = alarmManager(context)
         am.cancel(pendingIntent(context, entryId))
         am.cancel(pendingIntent(context, entryId, seasonEnd = true))
+        armed(context).edit().remove(START + entryId).remove(END + entryId).apply()
     }
 
     /** Returns the next wall-clock time (ms since epoch) this entry should fire, or null. */
@@ -107,6 +127,11 @@ object ScheduleManager {
         }
         if (!cal.after(now)) cal.add(Calendar.YEAR, 1)
         return cal.timeInMillis
+    }
+
+    /** When [entry]'s season last ended; seasons repeat every year. */
+    fun previousSeasonEndTime(entry: ScheduleEntry): Long? = nextSeasonEndTime(entry)?.let {
+        Calendar.getInstance().apply { timeInMillis = it; add(Calendar.YEAR, -1) }.timeInMillis
     }
 
     private fun pendingIntent(context: Context, entryId: String, seasonEnd: Boolean = false): PendingIntent {

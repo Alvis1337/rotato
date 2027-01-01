@@ -248,7 +248,9 @@ fun BrowseScreen(
     }
     LaunchedEffect(vm) {
         vm.fetchFillResult.collectLatest { message ->
-            val undoable = vm.lastFillState.value != null
+            // Only the message about the fill itself undoes it: "Wallpaper set!" used to carry an
+            // Undo that removed the images an earlier fill had added.
+            val undoable = vm.lastFillState.value?.message == message
             val result = snackbarHostState.showSnackbar(
                 message = message,
                 actionLabel = if (undoable) "Undo" else null,

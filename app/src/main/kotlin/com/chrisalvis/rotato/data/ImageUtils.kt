@@ -51,6 +51,17 @@ fun Iterable<java.io.File>.findPoolFile(source: String, sourceId: String): java.
     return poolKeys(source, sourceId).firstNotNullOfOrNull { byStem[it] }
 }
 
+/**
+ * Names of the pool files saved entries use directly as their picture: Library photos added to a
+ * collection (or shown by rotation, then favourited) point at the Library's own file, so it's the
+ * only copy and cleaning up the pool
+ * must never delete it. (Pictures with their own "list_images/" file only have a copy there.)
+ */
+fun Iterable<LocalWallpaperEntry>.poolFilesInUse(): Set<String> = asSequence()
+    .filter { it.fullUrl.isNotBlank() && !it.fullUrl.startsWith("http") && !it.fullUrl.startsWith("list_images/") }
+    .mapNotNull { e -> android.net.Uri.decode(e.fullUrl).substringAfterLast('/').ifBlank { null } }
+    .toHashSet()
+
 private const val DISPLAY_PREFS = "rotato_display_sizes"
 private const val KEY_SIZES = "sizes"
 private const val MAX_KNOWN_SIZES = 4
@@ -217,7 +228,9 @@ fun fitWallpaperBitmap(src: Bitmap, fit: WallpaperFit, targetW: Int, targetH: In
  * per-screen crops; the point is null when there's no saved focus (smart crop decides as usual).
  */
 fun fitWithFocus(src: Bitmap, fit: WallpaperFit, canvas: WallpaperCanvas, focus: PointF?): Pair<Bitmap, PointF?> {
-    if (focus == null || fit == WallpaperFit.STRETCH) return fitWallpaperBitmap(src, fit, canvas) to null
+    // Only fits that fill the canvas have spare picture to move around; the others stay centred,
+    // or each screen's crop would cut into an image that was meant to show whole.
+    if (focus == null || (fit != WallpaperFit.FILL && fit != WallpaperFit.SMART)) return fitWallpaperBitmap(src, fit, canvas) to null
     val bmp = fitWallpaperBitmap(src, fit, canvas.width, canvas.height, canvas.narrowestWidth, focus)
     return bmp to focusOnCanvas(src.width, src.height, fit, canvas.width, canvas.height, canvas.narrowestWidth, focus)
 }
@@ -265,13 +278,20 @@ fun setWallpaperBitmap(
     crops: Map<Point, Rect>? = null,
     /** A focus point the user chose, on [bitmap]; used instead of smart crop's guess. */
     focus: PointF? = null,
+    /** The picture is NSFW, for what else shows the current wallpaper (the watch). */
+    nsfw: Boolean = false,
+    /** On the live wallpaper, hide this picture while the phone is locked. */
+    hideOnLock: Boolean = false,
 ) {
     if (which and WallpaperManager.FLAG_SYSTEM != 0 && LiveWallpaper.isActive(context)) {
         // Rotato's live wallpaper is on: hand it the image so it can crossfade and reframe it.
         val home = if (effects.isNone) bitmap else applyWallpaperEffects(bitmap, effects)
-        val liveCrops = crops ?: focus?.let { screenCrops(bitmap.width, bitmap.height, knownDisplaySizes(context), it) }
+        // Without crops the live wallpaper frames the subject itself, which is right only for
+        // smart crop: the other fits are centred, as on the system wallpaper.
+        val liveFocus = focus ?: if (fit == WallpaperFit.SMART) null else PointF(0.5f, 0.5f)
+        val liveCrops = crops ?: liveFocus?.let { screenCrops(bitmap.width, bitmap.height, knownDisplaySizes(context), it) }
         try {
-            LiveWallpaper.showBitmap(context, home, liveCrops)
+            LiveWallpaper.showBitmap(context, home, liveCrops, nsfw, hideOnLock)
         } finally {
             if (home !== bitmap) home.recycle()
         }
@@ -402,7 +422,7 @@ fun applyWallpaperEffects(src: Bitmap, effects: WallpaperEffects): Bitmap {
  * Cheap large-radius blur: shrink by [factor], box-blur the small copy three times (which
  * approximates a Gaussian), and let the caller scale it back up with filtering.
  */
-private fun blurredThumbnail(src: Bitmap, factor: Int): Bitmap {
+internal fun blurredThumbnail(src: Bitmap, factor: Int): Bitmap {
     val w = (src.width / factor).coerceAtLeast(2)
     val h = (src.height / factor).coerceAtLeast(2)
     val small = Bitmap.createScaledBitmap(src, w, h, true)
@@ -763,12 +783,21 @@ fun loadScaledBitmap(context: Context, path: String): Bitmap? {
 
 /** Camera photos are often stored sideways with an EXIF hint; BitmapFactory ignores it. */
 private fun exifRotationDegrees(path: String): Int = try {
-    when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+    rotationOf(ExifInterface(path))
+} catch (e: Exception) {
+    0
+}
+
+internal fun exifRotationDegrees(stream: java.io.InputStream): Int = try {
+    rotationOf(ExifInterface(stream))
+} catch (e: Exception) {
+    0
+}
+
+private fun rotationOf(exif: ExifInterface): Int =
+    when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
         ExifInterface.ORIENTATION_ROTATE_90 -> 90
         ExifInterface.ORIENTATION_ROTATE_180 -> 180
         ExifInterface.ORIENTATION_ROTATE_270 -> 270
         else -> 0
     }
-} catch (e: Exception) {
-    0
-}

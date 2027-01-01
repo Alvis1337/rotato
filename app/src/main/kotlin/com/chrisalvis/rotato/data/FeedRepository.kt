@@ -8,6 +8,8 @@ import android.provider.MediaStore
 import android.util.Log
 import com.chrisalvis.rotato.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,10 +18,19 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "FeedRepository"
 
+/** Held while a pool file downloads, by file name; shared by every [FeedRepository]. */
+private val downloading = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
 class FeedRepository(private val imageDir: File) {
 
     /** Downloads into the rotation pool. Returns the resulting on-disk filename (e.g. "12345.jpg"), or null on failure. */
-    suspend fun downloadWallpaper(sourceId: String, fullUrl: String, fallbackUrl: String = "", authHeader: String? = null, source: String = ""): String? = withContext(Dispatchers.IO) {
+    suspend fun downloadWallpaper(sourceId: String, fullUrl: String, fallbackUrl: String = "", authHeader: String? = null, source: String = ""): String? =
+        // One download per file at a time: two writing the same temporary file damaged the picture.
+        downloading.getOrPut(poolKey(source, sourceId)) { Mutex() }.withLock {
+            downloadToPool(sourceId, fullUrl, fallbackUrl, authHeader, source)
+        }
+
+    private suspend fun downloadToPool(sourceId: String, fullUrl: String, fallbackUrl: String, authHeader: String?, source: String): String? = withContext(Dispatchers.IO) {
         if (BuildConfig.DEBUG) Log.d(TAG, "downloadWallpaper: sourceId=$sourceId, fullUrl=$fullUrl")
         if (fullUrl.isBlank()) {
             Log.e(TAG, "downloadWallpaper: fullUrl is blank!")

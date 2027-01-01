@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -80,12 +81,16 @@ data class SourceHealth(
     val sourceName: String,
     val lastSuccess: Long = 0L,
     val lastError: String? = null,
+    val lastErrorAt: Long = 0L,
     val totalFetches: Int = 0,
     val successCount: Int = 0,
     val isTesting: Boolean = false,
-)
+) {
+    /** The latest fetch failed, whatever worked before it. */
+    val isFailing: Boolean get() = lastError != null && lastErrorAt >= lastSuccess
+}
 
-enum class NoResultsReason { WIFI_ONLY, SEARCH_EMPTY, EXHAUSTED }
+enum class NoResultsReason { WIFI_ONLY, SEARCH_EMPTY, EXHAUSTED, UNREACHABLE }
 
 class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -367,6 +372,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Tracks how many consecutive fetches returned 0 new items while the grid has content. */
     private var consecutiveEmptyFetches = 0
+    /** Loads in a row in which no source could be reached. */
+    private var failedLoads = 0
 
     /** Page-level cache: keyed by "SOURCETYPE:query", populated in parallel at load time */
     private val pageCache = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<BrainrotWallpaper>>()
@@ -401,6 +408,18 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     val searchCoverage: StateFlow<List<SourceCoverage>> = _searchCoverage.asStateFlow()
 
     private var fetchJob: Job? = null
+
+    /** Whether the phone has a connection at all. */
+    private val online: StateFlow<Boolean> = kotlinx.coroutines.flow.callbackFlow {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        trySend(cm.activeNetwork != null)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { trySend(true) }
+            override fun onLost(network: android.net.Network) { trySend(false) }
+        }
+        cm.registerDefaultNetworkCallback(callback)
+        awaitClose { cm.unregisterNetworkCallback(callback) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
     private var tagSuggestionsJob: Job? = null
 
     init {
@@ -453,11 +472,24 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 if (!_noSources.value) loadMore(reset = true)
             }
         }
+        // Back online after an empty "couldn't reach" feed: load it without being asked.
+        viewModelScope.launch {
+            online.collectLatest { on ->
+                if (!on) return@collectLatest
+                // A new connection can take a moment to work, so a few tries, further apart each time.
+                repeat(3) { i ->
+                    _noResultsReason.first { it == NoResultsReason.UNREACHABLE }
+                    kotlinx.coroutines.delay(1_500L shl i)
+                    if (_noResultsReason.value == NoResultsReason.UNREACHABLE) loadMore(reset = true)
+                }
+            }
+        }
         // Sources turned on or off, or re-keyed, from the Sources screen.
         viewModelScope.launch {
             sources.map { list -> list.filter { it.enabled } }
-                .filter { it.isNotEmpty() }
+                // Before the empty ones are dropped: turning the only source off and on again counts.
                 .distinctUntilChanged()
+                .filter { it.isNotEmpty() }
                 .drop(1)
                 .collect { if (!_noSources.value) loadMore(reset = true) }
         }
@@ -521,6 +553,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             _noResults.update { false }
             _noResultsReason.update { null }
             consecutiveEmptyFetches = 0
+            failedLoads = 0
             _resetVersion.update { it + 1 }
         }
         if (_endReached.value) return
@@ -572,7 +605,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             // The global blacklist, "Never" tags and blocked images always apply, whether or not
             // "Align with interests" is on; active profiles' excludes are added on top.
             val baseBlocklist = ContentBlocklist.load(ctx, nsfw)
-            val blocklist = ContentBlocklist(baseBlocklist.tags + profileExcludes, baseBlocklist.urls, baseBlocklist.skipsUntaggedSources)
+            val blocklist = ContentBlocklist(baseBlocklist.tags + profileExcludes, baseBlocklist.urls, baseBlocklist.skipsUntaggedSources, baseBlocklist.keys)
             // Sites only take a few excludes, so which blocked tags they get is picked at random
             // and kept while the blocklist stays the same; anything not sent is filtered below.
             if (serverExcludeOrder.first != blocklist.tags) serverExcludeOrder = blocklist.tags to blocklist.tags.shuffled()
@@ -597,6 +630,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             val held = LinkedHashMap<String, BrainrotWallpaper>()
             var totalSkipped = 0
             var round = 0
+            val asked = java.util.concurrent.atomic.AtomicInteger(0)
+            val failed = java.util.concurrent.atomic.AtomicInteger(0)
             while (newItems.size < target && round < 3) {
             // Step 1: fetch pages — every (source, query) pair runs in its own coroutine so
             // multiple MAL title queries for the same source don't block each other.
@@ -609,9 +644,11 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     .map { it.removePrefix("$sourceKey:") }
                 request.queries.mapNotNull { q ->
                     val ck = cacheKey(source, q)
+                    // A page still held counts as an answer: that source isn't unreachable.
+                    asked.incrementAndGet()
                     if (pageCache[ck]?.isNotEmpty() == true) return@mapNotNull null
                     async(Dispatchers.IO) {
-                        val page = fetchPageForSource(source, q, excludes, request.effectiveNsfw, fetchFilters, fetchLimit)
+                        val page = fetchPageForSource(source, q, excludes, request.effectiveNsfw, fetchFilters, fetchLimit, onFailed = { failed.incrementAndGet() })
                         Log.d("DiscoverFetch", "${source.pluginId} q=$q → ${page.size} items after filter (r${round+1})")
                         if (page.isNotEmpty() && generation == feedGeneration) pageCache[ck] = ArrayDeque(page.shuffled())
                         if (generation == feedGeneration) {
@@ -641,6 +678,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 prefetchGridImage(ctx, wp)
                 newItems += wp
             }
+            // No source could be reached: asking them all again right away won't change that.
+            if (asked.get() > 0 && failed.get() == asked.get()) break
             // If still under target, clear caches so next round fetches fresh pages
             round++
             if (round < 3 && newItems.size < target) pageCache.clear()
@@ -654,15 +693,32 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             Log.d("DiscoverFetch", "drain complete — ${newItems.size} new items, ${displayedKeys.size} total seen")
+            val unreachable = asked.get() > 0 && failed.get() == asked.get()
+            if (newItems.isEmpty() && generation != feedGeneration) return@launch
             if (newItems.isEmpty()) {
                 if (_gridItems.value.isEmpty()) {
                     _noResultsReason.update {
-                        if (_searchQuery.value.isNotBlank()) NoResultsReason.SEARCH_EMPTY
+                        if (unreachable) NoResultsReason.UNREACHABLE
+                        else if (_searchQuery.value.isNotBlank()) NoResultsReason.SEARCH_EMPTY
                         else NoResultsReason.EXHAUSTED
                     }
                     _noResults.update { true }
                     _endReached.update { true }
                     consecutiveEmptyFetches = 0
+                } else if (unreachable) {
+                    // Offline, or the sites are down: that isn't the end of the feed. Wait, then
+                    // finish, and the screen asks again. Gives up only after several tries online.
+                    failedLoads++
+                    pageCache.clear()
+                    if (online.value && failedLoads >= MAX_FAILED_LOADS) {
+                        failedLoads = 0
+                        _endReached.update { true }
+                    } else if (!online.value) {
+                        online.first { it }
+                        failedLoads = 0
+                    } else {
+                        kotlinx.coroutines.delay((3_000L shl (failedLoads - 1).coerceAtMost(4)).coerceAtMost(30_000L))
+                    }
                 } else {
                     // Grid has content but this page was exhausted. Track consecutive empty
                     // pages — after 2 in a row, declare end of results so the spinner doesn't
@@ -678,6 +734,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } else {
                 consecutiveEmptyFetches = 0
+                failedLoads = 0
                 val boostTags = profileIncludes.ifEmpty { tierBoostTags }
                 val forYouWeights = if (learnedTaste.forYouEnabled.first() && explicitQuery.isBlank())
                     learnedTaste.weights.first() else null
@@ -845,6 +902,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         const val STRICT_SKIP_REASON = "can't be checked for Never tags"
         /** MAL shows drawn per feed session; each source searches up to 5 of them. */
         const val MAL_DRAW = 10
+        /** Loads in a row, while online, that reach no source before the feed stops asking. */
+        const val MAX_FAILED_LOADS = 6
         /** API families whose sites carry video posts. */
         val VIDEO_PROTOCOLS = setOf(Protocol.GELBOORU, Protocol.DANBOORU, Protocol.REDDIT)
     }
@@ -889,6 +948,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         updateSourceHealth(source) {
             it.copy(
                 lastError = message,
+                lastErrorAt = System.currentTimeMillis(),
                 totalFetches = it.totalFetches + 1,
                 isTesting = false,
             )
@@ -902,6 +962,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         nsfw: Boolean,
         filters: BrainrotFilters,
         limit: Int,
+        onFailed: () -> Unit = {},
     ): List<BrainrotWallpaper> {
         val manifest = pluginRepository.getManifest(source.pluginId)
         if (manifest == null) {
@@ -918,6 +979,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             recordSourceError(source, e.message ?: "Unknown error")
             Log.e("DiscoverFetch", "${source.pluginId} q=$query exception: ${e.message}", e)
             AppErrorLog.log("DiscoverFetch", "${source.pluginId} q=$query", e)
+            onFailed()
             emptyList()
         }
     }
@@ -965,7 +1027,9 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadLists() {
         viewModelScope.launch {
-            val current = localLists.lists.first()
+            // Never a locked collection: saves would land somewhere the user can't see.
+            val unlocked = (getApplication<Application>() as com.chrisalvis.rotato.RotatoApp).unlockedListIds.value
+            val current = localLists.lists.first().filter { !it.isLocked || it.id in unlocked }
             if (_selectedListId.value == null && current.isNotEmpty()) {
                 _selectedListId.update { current.first().id }
             }
@@ -1065,7 +1129,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     private fun historyItem(wp: BrainrotWallpaper) = WallpaperHistoryItem(
         thumbUrl = wp.thumbUrl, sampleUrl = wp.sampleUrl, fullUrl = wp.fullUrl,
         source = wp.source, timestamp = System.currentTimeMillis(),
-        tags = wp.tags, pageUrl = wp.pageUrl,
+        tags = wp.tags, pageUrl = wp.pageUrl, isNsfw = wp.isNsfw,
     )
 
     /** Videos play through Rotato's live wallpaper, so they need it switched on first. */
@@ -1077,7 +1141,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         }
         Toast.makeText(app, "Downloading video…", Toast.LENGTH_SHORT).show()
         viewModelScope.launch {
-            val err = com.chrisalvis.rotato.data.applyVideoWallpaperFromUrl(app, wp.fullUrl.ifBlank { wp.sampleUrl }, wp.pageUrl, historyItem(wp))
+            val err = com.chrisalvis.rotato.data.applyVideoWallpaperFromUrl(app, wp.fullUrl.ifBlank { wp.sampleUrl }, wp.pageUrl, wp.isNsfw, historyItem(wp))
             Toast.makeText(app, err ?: "Video wallpaper set!", Toast.LENGTH_SHORT).show()
         }
     }

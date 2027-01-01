@@ -171,7 +171,9 @@ class WallpaperWorker(
         // rotation list; the cooldown only narrows the pool on top of that (see below).
         val coolingListIds = allRotationLists.filter { list ->
             val intervalMs = list.rotationIntervalMinutes?.let { it * 60_000L } ?: return@filter false
-            now - list.lastRotationMs < intervalMs
+            // Some slack: the system runs rotations a little early or late, and a list with the
+            // same interval as the rotation itself must not sit out every other one.
+            now - list.lastRotationMs < intervalMs - minOf(intervalMs / 4, 15 * 60_000L)
         }.mapTo(HashSet()) { it.id }
         val hasPerScreen = allRotationLists.any { it.rotationTarget != ScreenRotationTarget.BOTH }
         // Content filter on: locked collections and NSFW images never come up, scheduled or not.
@@ -220,9 +222,27 @@ class WallpaperWorker(
         }
         val scheduleActive = !stealthActive && scheduledWallpapers.isNotEmpty()
 
+        // Scheduled collections still inside their own interval sit out too.
+        val scheduledPool = scheduledWallpapers.filter { it.listId !in coolingListIds }.ifEmpty { scheduledWallpapers }
+        // Files only collections inside their own interval hold sit this rotation out.
+        val ready = if (coolingListIds.isEmpty()) allImages else withContext(Dispatchers.IO) {
+            fun filesOf(ids: Set<String>) = allWallpapers.filter { it.listId in ids }
+                .mapNotNullTo(HashSet()) { allImages.findPoolFile(it.source, it.sourceId)?.name }
+            val waiting = filesOf(coolingListIds) - filesOf(allRotationLists.mapTo(HashSet()) { it.id } - coolingListIds)
+            allImages.filter { it.name !in waiting }
+        }
+        // Everything there is belongs to collections whose interval isn't up: nothing to do yet,
+        // unless the user (or a schedule starting) asked for a change.
+        val waitsForInterval = !manual && !stealthActive && when {
+            scheduleActive -> scheduledWallpapers.all { it.listId in coolingListIds }
+            hasPerScreen && settings.wallpaperTarget == WallpaperTarget.BOTH -> false
+            else -> ready.isEmpty() && allImages.isNotEmpty()
+        }
+
         // Build per-screen file sets when per-screen pools are configured and target is BOTH.
         val homeFiles: List<File>
         val lockFiles: List<File>
+        var wholePool = false
         if (stealthActive) {
             homeFiles = stealthFiles
             lockFiles = stealthFiles
@@ -247,8 +267,9 @@ class WallpaperWorker(
             homeFiles = screenPool(homeListIds, lockListIds)
             lockFiles = screenPool(lockListIds, homeListIds)
         } else {
-            homeFiles = allImages
-            lockFiles = allImages
+            wholePool = true
+            homeFiles = ready.ifEmpty { allImages }
+            lockFiles = homeFiles
         }
         // Content filter on: NSFW images and anything only in a locked collection sit out of rotation.
         val filterOut: Set<String> = if (nsfwHiddenNow) {
@@ -259,12 +280,19 @@ class WallpaperWorker(
                 .mapNotNull { allImages.findPoolFile(it.source, it.sourceId)?.name }
             prefs.nsfwFileNames.first() + lockedOnly
         } else emptySet()
-        val basePool = if (filterOut.isEmpty()) homeFiles else homeFiles.filter { it.name !in filterOut }
+        val readyPool = if (filterOut.isEmpty()) homeFiles else homeFiles.filter { it.name !in filterOut }
+        // The filter can take out everything that isn't inside its interval; what's waiting is
+        // still there for a change the user asked for.
+        val basePool = if (wholePool && readyPool.isEmpty()) allImages.filter { it.name !in filterOut } else readyPool
+        val filteredToWaiting = !manual && wholePool && !scheduleActive && readyPool.isEmpty() && basePool.isNotEmpty()
         // Episode day: a followed show airing today takes over (stealth and schedules still win).
         val episodeFiles = if (stealthActive || scheduleActive) emptyList()
             else com.chrisalvis.rotato.data.EpisodeDay.todaysFiles(lists, allWallpapers, basePool)
         val homePool = episodeFiles.ifEmpty { basePool }
-        val lockPool = if (filterOut.isEmpty()) lockFiles else lockFiles.filter { it.name !in filterOut }
+        // "Keep NSFW off the lock screen" also covers the image picked for the lock screen itself.
+        val nsfwHomeOnly = prefs.nsfwHomeOnly.first()
+        val lockOut = if (nsfwHomeOnly) filterOut + prefs.nsfwFileNames.first() else filterOut
+        val lockPool = if (lockOut.isEmpty()) lockFiles else lockFiles.filter { it.name !in lockOut }
 
         var mainQueueCount: Int? = null
         // Lined up from the Now screen: shown first, in order (stealth mode still wins).
@@ -277,8 +305,12 @@ class WallpaperWorker(
                 eligible = { path -> File(path).let { it.name !in filterOut && (liveActive || !LiveWallpaper.isVideoFile(it)) } },
             )?.let(::File)
         } else null
+        if (queued == null && (waitsForInterval || filteredToWaiting)) {
+            prefs.setLastSkipReason("Waiting: every collection in rotation is inside its own interval")
+            return Result.success()
+        }
         val effectiveScheduledEntry = if (queued == null && scheduleActive) {
-            selectScheduledWallpaper(scheduledWallpapers, settings.shuffleMode, settings.currentIndex, prefs, lastWallpaperFullUrl)
+            selectScheduledWallpaper(scheduledPool, settings.shuffleMode, prefs, lastWallpaperFullUrl)
         } else null
         // Kept apart so the scheduled entry is credited only when it really supplied the file.
         val scheduledFile = resolveScheduledTargetFile(effectiveScheduledEntry, feedRepository, imageDir, prefs, danbooruAuthHeader(effectiveScheduledEntry, allSources))
@@ -286,6 +318,7 @@ class WallpaperWorker(
             ?: scheduledFile
             ?: run {
                 mainQueueCount = basePool.size
+                if (homePool.isEmpty() && restockEmptyPool()) return Result.success()
                 if (homePool.isEmpty()) {
                     if (settings.isEnabled) {
                         prefs.addRotationError(RotationError(
@@ -295,8 +328,26 @@ class WallpaperWorker(
                     }
                     return Result.success()
                 }
-                selectMainQueueFile(homePool, settings.shuffleMode, settings.currentIndex, prefs)
+                selectMainQueueFile(
+                    homePool, settings.shuffleMode, settings.currentIndex, prefs,
+                    orderPool = when {
+                        episodeFiles.isNotEmpty() -> "episode"
+                        stealthActive -> "stealth"
+                        else -> null
+                    },
+                )
             }
+
+        /** Starts the interval over for every collection in rotation that holds one of [files], not just the first found. */
+        suspend fun markCollectionsShown(files: List<File>, at: Long, listId: String? = null) {
+            val stems = files.mapTo(HashSet()) { it.nameWithoutExtension }
+            val shown = allWallpapers
+                .filter { e -> poolKeys(e.source, e.sourceId).any { it in stems } }
+                .mapTo(HashSet()) { it.listId }
+            if (listId != null) shown += listId
+            allRotationLists.filter { it.id in shown && it.rotationIntervalMinutes != null }
+                .forEach { listPrefs.setLastRotationMs(it.id, at) }
+        }
 
         // For per-screen mode, pick a separate lock file (different from home when possible).
         // A video plays on both screens through the live wallpaper; nothing else to pick.
@@ -307,12 +358,14 @@ class WallpaperWorker(
                 return Result.failure()
             }
             prefs.recordRotationAndIncrement()
+            markCollectionsShown(listOf(targetFile), System.currentTimeMillis())
+            restock(prefs)
             return Result.success()
         }
 
         val lockTargetFile = if (hasPerScreen && settings.wallpaperTarget == WallpaperTarget.BOTH && !scheduleActive) {
             val candidates = lockPool.filter { it.absolutePath != targetFile.absolutePath && !LiveWallpaper.isVideoFile(it) }
-            candidates.ifEmpty { lockPool }.randomOrNull() ?: targetFile
+            candidates.randomOrNull() ?: targetFile
         } else targetFile
 
         return try {
@@ -343,17 +396,18 @@ class WallpaperWorker(
                 scaleBitmap(homeBitmap, targetFile).also { homeBitmap.recycle() }
             }
 
-            val isTargetNsfw = prefs.nsfwFileNames.first().contains(targetFile.name)
+            val isTargetNsfw = com.chrisalvis.rotato.data.showsNsfw(prefs, targetFile, paired = foldPair != null)
             // Opt-in: NSFW-tagged wallpapers stay off the lock screen regardless of the global target.
-            val effectiveTarget = if (isTargetNsfw && prefs.nsfwHomeOnly.first()) WallpaperTarget.HOME_ONLY else settings.wallpaperTarget
+            val hideOnLock = isTargetNsfw && nsfwHomeOnly
+            val effectiveTarget = if (hideOnLock) WallpaperTarget.HOME_ONLY else settings.wallpaperTarget
 
             try {
                 when (effectiveTarget) {
-                    WallpaperTarget.HOME_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
-                    WallpaperTarget.LOCK_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
+                    WallpaperTarget.HOME_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus, nsfw = isTargetNsfw, hideOnLock = hideOnLock)
+                    WallpaperTarget.LOCK_ONLY -> setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus, nsfw = isTargetNsfw, hideOnLock = hideOnLock)
                     WallpaperTarget.BOTH -> {
                         if (hasPerScreen && lockTargetFile != targetFile && pairCrops == null) {
-                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
+                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus, nsfw = isTargetNsfw, hideOnLock = hideOnLock)
                             val lockBitmap = loadScaledBitmap(applicationContext, lockTargetFile.absolutePath)
                             if (lockBitmap != null) {
                                 val lockScreenBitmap = scaleBitmap(lockBitmap, lockTargetFile, lock = true)
@@ -364,10 +418,10 @@ class WallpaperWorker(
                                 // Lock image unreadable — fall back to home screen image and record a warning
                                 val errorType = if (lockTargetFile.exists()) RotationErrorType.IMAGE_CORRUPT else RotationErrorType.IMAGE_MISSING
                                 prefs.addRotationError(RotationError(errorType, "Lock screen image unavailable: ${lockTargetFile.name}"))
-                                setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
+                                setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus, nsfw = isTargetNsfw, hideOnLock = hideOnLock)
                             }
                         } else {
-                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus)
+                            setWallpaperBitmap(applicationContext, wallpaperManager, screenBitmap, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK, settings.wallpaperFit, settings.wallpaperEffects, pairCrops, homeFocus, nsfw = isTargetNsfw, hideOnLock = hideOnLock)
                         }
                     }
                 }
@@ -380,13 +434,7 @@ class WallpaperWorker(
                     ?: allWallpapers.find { poolKey(it.source, it.sourceId) == targetFile.nameWithoutExtension }
                     ?: allWallpapers.find { sanitizeFilename(it.sourceId) == targetFile.nameWithoutExtension }
 
-                // Update lastRotationMs for per-collection interval tracking
-                matchingEntry?.listId?.let { listId ->
-                    val list = lists.find { it.id == listId }
-                    if (list?.rotationIntervalMinutes != null) {
-                        listPrefs.setLastRotationMs(listId, now)
-                    }
-                }
+                markCollectionsShown(listOf(targetFile, lockTargetFile), now, matchingEntry?.listId)
 
                 maybeAutoFavoritePreviousWallpaper(
                     listPrefs = listPrefs,
@@ -409,7 +457,8 @@ class WallpaperWorker(
                     source = currentSource,
                     timestamp = now,
                     tags = matchingEntry?.tags ?: emptyList(),
-                    pageUrl = matchingEntry?.pageUrl ?: ""
+                    pageUrl = matchingEntry?.pageUrl ?: "",
+                    isNsfw = isTargetNsfw,
                 )
                 prefs.recordWallpaperShown(historyItem)
 
@@ -422,23 +471,7 @@ class WallpaperWorker(
 
             mainQueueCount?.takeIf { it in 1..4 }?.let { postLowQueueNotification(it) }
 
-            if (prefs.autoRefillEnabled.first()) {
-                val minCount = prefs.autoRefillMinCount.first()
-                try {
-                    FillHelper(applicationContext).autoRefillLowCollections(minCount)
-                } catch (e: Exception) {
-                    android.util.Log.e("WallpaperWorker", "autoRefill failed", e)
-                }
-            }
-
-            // Collections that follow the MAL Watching list catch up every few hours.
-            try {
-                com.chrisalvis.rotato.data.MalWatchingSync.syncDue(applicationContext)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("WallpaperWorker", "Watching sync failed", e)
-            }
+            restock(prefs)
 
             prefs.setLastSkipReason(null)
             Result.success()
@@ -462,6 +495,48 @@ class WallpaperWorker(
         }
     }
 
+    /** After a change: tops up collections running low and ones that follow MyAnimeList. */
+    private suspend fun restock(prefs: RotatoPreferences) {
+        if (prefs.autoRefillEnabled.first()) {
+            val minCount = prefs.autoRefillMinCount.first()
+            try {
+                FillHelper(applicationContext).autoRefillLowCollections(minCount)
+                // New images only reached the pool once the app was opened.
+                ScheduleReceiver.downloadForRotation(applicationContext)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                android.util.Log.e("WallpaperWorker", "autoRefill failed", e)
+            }
+        }
+
+        // Collections that follow the MAL Watching list catch up every few hours.
+        try {
+            com.chrisalvis.rotato.data.MalWatchingSync.syncDue(applicationContext)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("WallpaperWorker", "Watching sync failed", e)
+        }
+    }
+
+    /**
+     * The pool is empty: nothing below the wallpaper change runs, which is where collections that
+     * follow MyAnimeList catch up and missing files are fetched, so it would stay empty. Does that
+     * here and rotates again if anything arrived.
+     */
+    private suspend fun restockEmptyPool(): Boolean = try {
+        com.chrisalvis.rotato.data.MalWatchingSync.syncDue(applicationContext)
+        val pool = File(applicationContext.filesDir, "rotato_images")
+        val before = pool.list()?.size ?: 0
+        ScheduleReceiver.downloadForRotation(applicationContext)
+        ((pool.list()?.size ?: 0) > before).also { if (it) ScheduleReceiver.enqueueRotation(applicationContext) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        android.util.Log.e("WallpaperWorker", "Couldn't refill the empty pool", e)
+        false
+    }
+
     private fun findActiveScheduledListIds(entries: List<ScheduleEntry>, lists: List<LocalList>): Set<String> {
         val scheduledListIds = entries.asSequence()
             .filter { it.enabled }
@@ -475,7 +550,6 @@ class WallpaperWorker(
     private suspend fun selectScheduledWallpaper(
         wallpapers: List<LocalWallpaperEntry>,
         shuffleMode: Boolean,
-        currentIndex: Int,
         prefs: RotatoPreferences,
         currentFullUrl: String,
     ): LocalWallpaperEntry? {
@@ -487,9 +561,7 @@ class WallpaperWorker(
                 (currentFullUrl.isBlank() || entry.fullUrl != currentFullUrl) && poolKeys(entry.source, entry.sourceId).none { it in recentStems }
             }.ifEmpty { wallpapers }.random()
         } else {
-            val nextIndex = currentIndex % wallpapers.size
-            prefs.setCurrentIndex((nextIndex + 1) % wallpapers.size)
-            wallpapers[nextIndex]
+            wallpapers[prefs.nextInOrder("schedule", wallpapers.size)]
         }
     }
 
@@ -537,6 +609,8 @@ class WallpaperWorker(
         shuffleMode: Boolean,
         currentIndex: Int,
         prefs: RotatoPreferences,
+        /** Set for pools other than the main queue, which keep their own place in order. */
+        orderPool: String? = null,
     ): File {
         return if (shuffleMode) {
             val wallpaperRatings = prefs.wallpaperRatings.first()
@@ -558,6 +632,8 @@ class WallpaperWorker(
                 }
             }
             weightedImages.random()
+        } else if (orderPool != null) {
+            images[prefs.nextInOrder(orderPool, images.size)]
         } else {
             val nextIndex = currentIndex % images.size
             prefs.setCurrentIndex((nextIndex + 1) % images.size)
@@ -607,6 +683,8 @@ class WallpaperWorker(
             thumbUrl = lastWallpaperThumbUrl,
             fullUrl = lastWallpaperFullUrl,
             source = lastWallpaperSource,
+            isNsfw = historyFromJson(RotatoPreferences(applicationContext).historyJson.first())
+                .firstOrNull { it.fullUrl == lastWallpaperFullUrl }?.isNsfw == true,
         ) ?: return
         FavoriteWallpaperReceiver.saveWallpaperToFavorites(listPrefs, wallpaper)
     }

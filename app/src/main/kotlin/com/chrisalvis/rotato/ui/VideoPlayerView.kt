@@ -228,6 +228,9 @@ object VideoSpeedState {
         (if (value % 1f == 0f) value.toInt().toString() else value.toString().removePrefix("0")) + "×"
 }
 
+/** How long a video may sit loading before a slideshow stops waiting for it. */
+private const val STUCK_MS = 20_000L
+
 private fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
     val totalSeconds = ms / 1000
@@ -279,6 +282,10 @@ fun VideoPlayerView(
     controlsActivity: Int = 0,
     /** Called each time the video reaches its end (it loops), e.g. for a slideshow to move on. */
     onPlayedThrough: (() -> Unit)? = null,
+    /** Called when the video can't be played, or has been stuck loading for [STUCK_MS]. */
+    onUnplayable: (() -> Unit)? = null,
+    /** Called when playback starts, also after [onUnplayable] if the video recovers. */
+    onPlaying: (() -> Unit)? = null,
     /** How far through the video playback is, 0 to 1, updated a few times a second (needs [showSeekBar] or [progressLine]). */
     onProgress: ((Float) -> Unit)? = null,
 ) {
@@ -401,6 +408,7 @@ fun VideoPlayerView(
         videoShown = true
     }
 
+    val started by androidx.compose.runtime.rememberUpdatedState(onPlaying)
     val playedThrough by androidx.compose.runtime.rememberUpdatedState(onPlayedThrough)
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
@@ -410,6 +418,7 @@ fun VideoPlayerView(
             }
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) started?.invoke()
             }
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
@@ -428,6 +437,17 @@ fun VideoPlayerView(
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
+    }
+
+    val unplayable by androidx.compose.runtime.rememberUpdatedState(onUnplayable)
+    LaunchedEffect(exoPlayer, hasError, isBuffering) {
+        if (!hasError) {
+            if (!isBuffering) return@LaunchedEffect
+            delay(STUCK_MS)
+            // Paused, by the user or because the app is in the background: nothing is stuck.
+            while (!exoPlayer.playWhenReady) delay(1_000)
+        }
+        unplayable?.invoke()
     }
 
     val progressCallback by androidx.compose.runtime.rememberUpdatedState(onProgress)

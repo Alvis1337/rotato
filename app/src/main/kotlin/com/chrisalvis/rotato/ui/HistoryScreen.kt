@@ -47,6 +47,10 @@ import com.chrisalvis.rotato.data.toJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -63,9 +67,25 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     private val listsPrefs = LocalListsPreferences(app)
     private val feedRepo = FeedRepository(File(app.filesDir, "rotato_images").also { it.mkdirs() })
 
-    val history: StateFlow<List<WallpaperHistoryItem>> = prefs.historyJson
-        .map { historyFromJson(it).reversed() }
+    /** Newest first. NSFW entries are left out while the content filter is on. */
+    val history: StateFlow<List<WallpaperHistoryItem>> = combine(
+        prefs.historyJson.map { historyFromJson(it) },
+        // Entries from before history kept the NSFW flag take it from the saved image.
+        listsPrefs.allWallpapers.map { all -> all.filter { it.isNsfw && it.fullUrl.isNotBlank() }.mapTo(HashSet()) { it.fullUrl } }
+            .distinctUntilChanged(),
+        prefs.nsfwFileNames,
+        prefs.nsfwHidden,
+    ) { items, nsfwUrls, nsfwFiles, hidden ->
+        items.map { item ->
+            if (item.isNsfw || (item.fullUrl !in nsfwUrls && item.fullUrl.substringAfterLast('/') !in nsfwFiles)) item
+            else item.copy(isNsfw = true)
+        }.filterNot { hidden && it.isNsfw }.sortedByDescending { it.timestamp }
+    }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val nsfwBlurEnabled: StateFlow<Boolean> = prefs.nsfwBlurEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     val lists: StateFlow<List<LocalList>> = listsPrefs.lists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -75,10 +95,11 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeItem(item: WallpaperHistoryItem) {
         viewModelScope.launch {
-            val updated = history.value.filter {
+            // From the stored list, not the one on screen, which can leave entries out.
+            val updated = historyFromJson(prefs.historyJson.first()).filter {
                 it.timestamp != item.timestamp || it.fullUrl != item.fullUrl
             }
-            prefs.setHistoryJson(updated.reversed().toJson())
+            prefs.setHistoryJson(updated.toJson())
         }
     }
 
@@ -133,11 +154,13 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                 fullUrl = item.fullUrl,
                 resolution = "",
                 pageUrl = item.pageUrl,
-                tags = item.tags
+                tags = item.tags,
+                isVideo = com.chrisalvis.rotato.data.MediaType.isVideoUrl(item.fullUrl),
+                isNsfw = item.isNsfw,
             )
             listsPrefs.addWallpaperEntry(entry)
             Toast.makeText(ctx, "Saved to collection", Toast.LENGTH_SHORT).show()
-            TastePrompt.askAfter(liked = true, item.tags, isNsfw = false)
+            TastePrompt.askAfter(liked = true, item.tags, isNsfw = item.isNsfw)
         }
     }
 
@@ -190,6 +213,7 @@ fun HistoryScreen(modifier: Modifier = Modifier) {
     // Locked collections only while unlocked, and never with the content filter on; this
     // dialog used to list them all by name.
     val lists = rememberPickerLists(vm.lists.collectAsStateWithLifecycle().value)
+    val nsfwBlurEnabled by vm.nsfwBlurEnabled.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var saveToCollectionFor by remember { mutableStateOf<WallpaperHistoryItem?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -342,6 +366,7 @@ fun HistoryScreen(modifier: Modifier = Modifier) {
                 val openUri = item.pageUrl.ifBlank { if (!isLocal) item.fullUrl else null }
                 HistoryCard(
                     item = item,
+                    nsfwBlurEnabled = nsfwBlurEnabled,
                     isDownloading = vm.isDownloading(item),
                     onAddToRotation = if (!isLocal) ({ vm.downloadToRotation(item) }) else null,
                     onDownload = { vm.saveToGallery(item) },
@@ -363,6 +388,7 @@ fun HistoryScreen(modifier: Modifier = Modifier) {
 @Composable
 private fun HistoryCard(
     item: WallpaperHistoryItem,
+    nsfwBlurEnabled: Boolean,
     isDownloading: Boolean,
     onAddToRotation: (() -> Unit)?,
     onDownload: () -> Unit,
@@ -392,16 +418,24 @@ private fun HistoryCard(
                     )
                 }
             } else {
-                AsyncImage(
-                    model = item.thumbUrl.ifBlank { item.fullUrl },
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    onState = { if (it is AsyncImagePainter.State.Error) imageError = true },
+                var revealed by rememberNsfwRevealed("history:${item.fullUrl}")
+                val isBlurred = item.isNsfw && nsfwBlurEnabled && !revealed
+                val onThumbTap: (() -> Unit)? = if (isBlurred) ({ revealed = true }) else onOpenPage
+                Box(
                     modifier = Modifier
                         .size(width = 100.dp, height = 72.dp)
                         .clip(MaterialTheme.shapes.medium)
-                        .then(if (onOpenPage != null) Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenPage) else Modifier)
-                )
+                        .then(if (onThumbTap != null) Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onThumbTap) else Modifier)
+                ) {
+                    AsyncImage(
+                        model = item.thumbUrl.ifBlank { item.fullUrl },
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        onState = { if (it is AsyncImagePainter.State.Error) imageError = true },
+                        modifier = Modifier.fillMaxSize().nsfwContentBlur(item.isNsfw, nsfwBlurEnabled, revealed)
+                    )
+                    NsfwBlurLayer(item.isNsfw, nsfwBlurEnabled, revealed, compact = true)
+                }
             }
             Column(
                 modifier = Modifier.weight(1f).padding(horizontal = 12.dp),

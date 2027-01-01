@@ -39,7 +39,7 @@ object EpisodeDay {
         if (tags.isEmpty()) return emptyList()
         val followingIds = lists.filter { it.malWatching?.episodeDays == true && it.useAsRotation }.mapTo(HashSet()) { it.id }
         val keys = entries.asSequence()
-            .filter { it.listId in followingIds && it.tags.any { t -> normalizeTag(t) in tags } }
+            .filter { it.listId in followingIds && (it.followTag in tags || it.tags.any { t -> normalizeTag(t) in tags }) }
             .flatMap { poolKeys(it.source, it.sourceId) }
             .toHashSet()
         return pool.filter { it.nameWithoutExtension in keys }

@@ -167,6 +167,7 @@ class RotatoWidgetProvider : AppWidgetProvider() {
             val entry = listsPrefs
                 .wallpapersForList(collectionId)
                 .first()
+                .filterNot { it.isNsfw && RotatoPreferences(context).nsfwHidden.first() }
                 .randomOrNull()
                 ?: return null
 

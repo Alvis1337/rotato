@@ -66,6 +66,7 @@ import java.util.concurrent.TimeUnit
 import com.chrisalvis.rotato.data.sanitizeFilename
 import com.chrisalvis.rotato.data.poolKey
 import com.chrisalvis.rotato.data.poolKeys
+import com.chrisalvis.rotato.data.postKey
 import com.chrisalvis.rotato.data.findPoolFile
 import com.chrisalvis.rotato.data.historyFromJson
 import com.chrisalvis.rotato.data.withBackupSettings
@@ -245,7 +246,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     private fun historyItem(wp: BrowseWallpaper) = com.chrisalvis.rotato.data.WallpaperHistoryItem(
         thumbUrl = wp.thumbUrl, sampleUrl = wp.sampleUrl, fullUrl = wp.fullUrl,
         source = wp.source, timestamp = System.currentTimeMillis(),
-        tags = wp.tags, pageUrl = wp.pageUrl,
+        tags = wp.tags, pageUrl = wp.pageUrl, isNsfw = wp.isNsfw,
     )
 
     fun setAsWallpaper(wp: BrowseWallpaper) {
@@ -256,7 +257,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (wp.isVideo) _fetchFillResult.emit("Downloading video…")
             val err = if (wp.isVideo) {
-                com.chrisalvis.rotato.data.applyVideoWallpaperFromUrl(app, wp.fullUrl.ifBlank { wp.sampleUrl }, wp.pageUrl, historyItem(wp))
+                com.chrisalvis.rotato.data.applyVideoWallpaperFromUrl(app, wp.fullUrl.ifBlank { wp.sampleUrl }, wp.pageUrl, wp.isNsfw, historyItem(wp))
             } else {
                 com.chrisalvis.rotato.data.applyWallpaperFromUrl(app, wp.fullUrl.ifBlank { wp.sampleUrl.ifBlank { wp.thumbUrl } }, wp.isNsfw, historyItem(wp))
             }
@@ -329,7 +330,8 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     private val _fetchFillResult = MutableSharedFlow<String>()
     val fetchFillResult: SharedFlow<String> = _fetchFillResult.asSharedFlow()
 
-    data class LastFillState(val listId: String, val listName: String, val entryIds: Set<String>)
+    /** [message] is the one that announces this fill; only that message may offer Undo. */
+    data class LastFillState(val listId: String, val listName: String, val entryIds: Set<String>, val message: String)
     private val _lastFillState = MutableStateFlow<LastFillState?>(null)
     val lastFillState: StateFlow<LastFillState?> = _lastFillState.asStateFlow()
 
@@ -388,7 +390,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         }.filterValues { it.size == 4 }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
-    val listCovers: StateFlow<Map<String, String?>> = combine(_allLists, localLists.allWallpapers) { lists, all ->
+    val listCovers: StateFlow<Map<String, String?>> = combine(
+        _allLists, localLists.allWallpapers, prefs.nsfwBlurEnabled, prefs.nsfwHidden,
+    ) { lists, all, blurNsfw, hideNsfw ->
         val wallpapersByList = all.groupBy { it.listId }
         val poolFiles = poolFilesByStem(app.filesDir)
         lists.associate { list ->
@@ -396,7 +400,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 .takeIf { it.isNotBlank() }
                 ?.let { resolveEntryUrl(it, app.filesDir, "", "", poolFiles) }
                 ?.takeIf { it.isNotBlank() }
+            // Covers aren't blurred, so an NSFW image only becomes one where it'd show clear anyway.
             val fallbackCover = wallpapersByList[list.id]
+                ?.filterNot { it.isNsfw && (hideNsfw || (blurNsfw && !list.blurExempt)) }
                 ?.maxByOrNull { it.addedAt }
                 ?.let { entry ->
                     val rawUrl = entry.thumbUrl.ifBlank { entry.fullUrl }
@@ -535,10 +541,11 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     ): List<LocalWallpaperEntry> {
         val excludedListIds = lists.filter { it.isSmartCollection || (it.isLocked && !smartList.isLocked) }
             .mapTo(HashSet()) { it.id }
-        val seen = allEntries.filter { it.listId == smartList.id }.mapTo(HashSet()) { it.sourceId }
-        seen += excludedSourceIds
+        val seen = allEntries.filter { it.listId == smartList.id }.mapTo(HashSet()) { it.postKey }
         return allEntries.asSequence()
-            .filter { it.listId !in excludedListIds && rule.matches(it) && seen.add(it.sourceId) }
+            .filter { it.listId !in excludedListIds && rule.matches(it) &&
+                // Older removals were recorded by bare id.
+                it.postKey !in excludedSourceIds && it.sourceId !in excludedSourceIds && seen.add(it.postKey) }
             .take(limit)
             .map { it.copy(id = UUID.randomUUID().toString(), listId = smartList.id) }
             .toList()
@@ -863,9 +870,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setEpisodeDays(list: LocalList, on: Boolean) {
         viewModelScope.launch {
-            // Read fresh: the card's copy may predate the last sync.
-            val config = localLists.lists.first().firstOrNull { it.id == list.id }?.malWatching ?: return@launch
-            localLists.setMalWatching(list.id, config.copy(episodeDays = on))
+            localLists.updateMalWatching(list.id) { it.copy(episodeDays = on) }
             _fetchFillResult.emit(
                 if (on) "On a show's episode day, \"${list.name}\" shows only that show"
                 else "Episode days off for \"${list.name}\""
@@ -988,12 +993,13 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 val after = localLists.allWallpapers.first()
                     .filter { it.listId == list.id }.map { it.id }.toSet()
                 val newIds = after - before
-                _lastFillState.update { if (newIds.isNotEmpty()) LastFillState(list.id, list.name, newIds) else null }
-                _fetchFillResult.emit(when {
+                val message = when {
                     added == 0 -> "No new images found — try different tags or sources"
                     added < count -> "Added $added of $count — pool exhausted"
                     else -> "Added $added image${if (added != 1) "s" else ""} to \"${list.name}\""
-                })
+                }
+                _lastFillState.update { if (newIds.isNotEmpty()) LastFillState(list.id, list.name, newIds, message) else null }
+                _fetchFillResult.emit(message)
             } catch (e: Exception) {
                 cancelFillNotification()
                 Log.e("BrowseViewModel", "fetchFill failed", e)
@@ -1040,7 +1046,13 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             if (_selectedListId.value == list.id) clearSelection()
             val all = localLists.allWallpapers.first()
             val removed = all.filter { it.listId == list.id }
+            // Its images leave the rotation with it, or they'd keep cycling with no collection to
+            // turn off.
+            if (_allLists.value.any { it.id == list.id && it.useAsRotation }) {
+                ScheduleReceiver.unlinkFromRotation(app, list.id, localLists)
+            }
             localLists.deleteList(list.id)
+            refreshInRotation()
             if (list.isSmartCollection) prefs.clearSmartExcludedIds(list.id)
             if (prefs.stealthCollectionId.first() == list.id) prefs.setStealthCollectionId("")
             val remaining = all.filter { it.listId != list.id }
@@ -1153,13 +1165,18 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { removeEntries(setOf(entryId)) }
     }
 
+    /** Remembers entries leaving smart collections, or the rule would put them right back. */
+    private suspend fun rememberSmartRemovals(entryIds: Set<String>, all: List<LocalWallpaperEntry>? = null) {
+        val entriesNow = all ?: localLists.allWallpapers.first()
+        val smartIds = _allLists.value.filter { it.isSmartCollection }.mapTo(HashSet()) { it.id }
+        entriesNow.filter { it.id in entryIds && it.listId in smartIds }
+            .groupBy { it.listId }
+            .forEach { (listId, entries) -> prefs.addSmartExcludedIds(listId, entries.map { it.postKey }) }
+    }
+
     private suspend fun removeEntries(entryIds: Set<String>) {
         val all = localLists.allWallpapers.first()
-        // Remember removals from smart collections first, or the rule would put them right back.
-        val smartIds = _allLists.value.filter { it.isSmartCollection }.mapTo(HashSet()) { it.id }
-        all.filter { it.id in entryIds && it.listId in smartIds }
-            .groupBy { it.listId }
-            .forEach { (listId, entries) -> prefs.addSmartExcludedIds(listId, entries.map { it.sourceId }) }
+        rememberSmartRemovals(entryIds, all)
         localLists.removeWallpapers(entryIds)
         deleteOwnedDeviceFiles(all.filter { it.id in entryIds }, remaining = all.filter { it.id !in entryIds })
     }
@@ -1445,6 +1462,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                         if (restored.blurExempt) localLists.setBlurExempt(created.id, true)
                         if (restored.rotationIntervalMinutes != null) localLists.setRotationInterval(created.id, restored.rotationIntervalMinutes)
                         if (restored.smartRule != null) localLists.setSmartRule(created.id, restored.smartRule)
+                        restored.malWatching?.let { localLists.setMalWatching(created.id, it) }
                     } ?: existingByName[name.lowercase()] ?: continue
                     listIdMap[oldId] = target.id
                 }
@@ -1480,6 +1498,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                             addedAt = item.optLong("addedAt", System.currentTimeMillis()),
                             isVideo = item.optBoolean("isVideo", false),
                             isNsfw = item.optBoolean("isNsfw", false),
+                            followTag = item.optString("followTag", ""),
                         )
                     )
                     restoredImages++
@@ -1683,7 +1702,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         val ids = _brokenEntryIds.value.toSet()
         _brokenEntryIds.update { emptySet() }
         viewModelScope.launch(Dispatchers.IO) {
-            ids.forEach { entryId -> localLists.removeWallpaper(entryId) }
+            removeEntries(ids)
         }
     }
 
@@ -1788,6 +1807,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         val selectedIds = _selected.value
         viewModelScope.launch {
             // One write; images already in the target are dropped from here instead of duplicated.
+            rememberSmartRemovals(selectedIds)
             val moved = localLists.moveEntries(selectedIds, targetListId)
             if (moved < selectedIds.size) _duplicateWarning.emit("Some were already in that collection")
             exitSelectionMode()
@@ -1796,6 +1816,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     fun moveEntryToList(entryId: String, targetListId: String) {
         viewModelScope.launch {
+            rememberSmartRemovals(setOf(entryId))
             val moved = localLists.moveEntries(setOf(entryId), targetListId)
             val name = _allLists.value.find { it.id == targetListId }?.name ?: "collection"
             Toast.makeText(app, if (moved > 0) "Moved to \"$name\"" else "Already in \"$name\"", Toast.LENGTH_SHORT).show()

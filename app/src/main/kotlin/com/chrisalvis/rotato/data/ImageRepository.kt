@@ -92,11 +92,18 @@ class ImageRepository(private val context: Context) {
 
             if (bitmap == null) return@withContext false
 
+            // Re-saving drops the "this is sideways" mark camera photos carry, so turn the pixels.
+            val rotation = context.contentResolver.openInputStream(uri)?.use(::exifRotationDegrees) ?: 0
+            val upright = if (rotation == 0) bitmap else {
+                val matrix = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also { if (it !== bitmap) bitmap.recycle() }
+            }
+
             val destFile = File(imageDir, "${UUID.randomUUID()}.jpg")
             destFile.outputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                upright.compress(Bitmap.CompressFormat.JPEG, 90, out)
             }
-            bitmap.recycle()
+            upright.recycle()
             true
         } catch (e: Exception) {
             false

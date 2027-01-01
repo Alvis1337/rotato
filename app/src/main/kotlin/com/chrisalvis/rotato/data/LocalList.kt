@@ -132,5 +132,7 @@ data class LocalWallpaperEntry(
     val tags: List<String>,
     val addedAt: Long = System.currentTimeMillis(),
     val isVideo: Boolean = false,
-    val isNsfw: Boolean = false
+    val isNsfw: Boolean = false,
+    /** In a collection that follows MyAnimeList: the series tag of the show this was gathered for. */
+    val followTag: String = "",
 )

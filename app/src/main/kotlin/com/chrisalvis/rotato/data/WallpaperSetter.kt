@@ -28,6 +28,7 @@ fun imageSourceFor(context: Context, url: String): Any = when {
 /**
  * Sets the image at [url] (remote or on the device) as the wallpaper with the user's target, fit
  * and effects, and records it in history. Used by Discover's and Collections' Set buttons.
+ * [recordAsCurrent] puts it on the "applied" list that Back walks.
  * Returns null on success or a short message to show.
  */
 suspend fun applyWallpaperFromUrl(
@@ -35,6 +36,7 @@ suspend fun applyWallpaperFromUrl(
     url: String,
     isNsfw: Boolean,
     history: WallpaperHistoryItem,
+    recordAsCurrent: Boolean = true,
 ): String? = withContext(Dispatchers.IO) {
     val prefs = RotatoPreferences(context)
     val target = wallpaperTargetSize(context)
@@ -49,7 +51,8 @@ suspend fun applyWallpaperFromUrl(
         ?: return@withContext "Couldn't load the image"
     try {
         val settings = prefs.settings.first()
-        val effectiveTarget = if (isNsfw && prefs.nsfwHomeOnly.first()) WallpaperTarget.HOME_ONLY else settings.wallpaperTarget
+        val homeOnly = isNsfw && prefs.nsfwHomeOnly.first()
+        val effectiveTarget = if (homeOnly) WallpaperTarget.HOME_ONLY else settings.wallpaperTarget
         val flags = when (effectiveTarget) {
             WallpaperTarget.HOME_ONLY -> WallpaperManager.FLAG_SYSTEM
             WallpaperTarget.LOCK_ONLY -> WallpaperManager.FLAG_LOCK
@@ -58,14 +61,41 @@ suspend fun applyWallpaperFromUrl(
         // The source bitmap belongs to Coil's memory cache, so only the copy is recycled.
         val screenBitmap = fitWallpaperBitmap(bitmap, settings.wallpaperFit, target)
         try {
-            setWallpaperBitmap(context, WallpaperManager.getInstance(context), screenBitmap, flags, settings.wallpaperFit, settings.wallpaperEffects)
+            setWallpaperBitmap(context, WallpaperManager.getInstance(context), screenBitmap, flags, settings.wallpaperFit, settings.wallpaperEffects, nsfw = isNsfw, hideOnLock = homeOnly)
         } finally {
             screenBitmap.recycle()
         }
+        if (recordAsCurrent) rememberApplied(context, prefs, bitmap, imageSourceFor(context, url) as? File, isNsfw)
         prefs.recordWallpaperShown(history)
         null
     } catch (e: Exception) {
         "Couldn't set the wallpaper"
+    }
+}
+
+/**
+ * Puts an image set from a link on the "applied" list, so Back returns to it, and the widget,
+ * the watch and "put back what was there before the music" see it instead of whatever rotation
+ * set last. An image from a site has no file of its own here, so a copy is kept until the list
+ * moves on.
+ */
+private suspend fun rememberApplied(context: Context, prefs: RotatoPreferences, bitmap: android.graphics.Bitmap, local: File?, isNsfw: Boolean) {
+    val dir = File(context.filesDir, "applied")
+    try {
+        val file = local?.takeIf { it.isFile } ?: File(dir.apply { mkdirs() }, "applied_${System.currentTimeMillis()}.jpg").also { f ->
+            f.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+        }
+        if (isNsfw) prefs.setFileNsfw(file.name, true)
+        prefs.pushAppliedWallpaper(file.absolutePath)
+        val kept = prefs.appliedWallpaperPaths.first().toSet()
+        val settled = System.currentTimeMillis() - 60_000L
+        dir.listFiles { f -> f.absolutePath !in kept && f.lastModified() < settled }?.forEach {
+            it.delete()
+            prefs.setFileNsfw(it.name, false)
+        }
+    } catch (e: java.io.IOException) {
+        // The wallpaper is set either way; only Back misses out on it.
+        AppErrorLog.log("WallpaperSetter", "Couldn't keep a copy of the applied image", e)
     }
 }
 
@@ -77,6 +107,7 @@ suspend fun applyVideoWallpaperFromUrl(
     context: Context,
     url: String,
     referer: String,
+    isNsfw: Boolean,
     history: WallpaperHistoryItem,
 ): String? = withContext(Dispatchers.IO) {
     if (!LiveWallpaper.isActive(context)) return@withContext "Turn on the Rotato live wallpaper (Settings › Rotation) to use videos"
@@ -115,7 +146,11 @@ suspend fun applyVideoWallpaperFromUrl(
     }
     // Keep just this video; older ones are no longer on screen.
     dir.listFiles { f -> f.name.startsWith("video_") && f != file }?.forEach { it.delete() }
-    LiveWallpaper.showVideo(context, file)
-    RotatoPreferences(context).recordWallpaperShown(history)
+    val prefs = RotatoPreferences(context)
+    LiveWallpaper.showVideo(context, file, nsfw = isNsfw, hideOnLock = isNsfw && prefs.nsfwHomeOnly.first())
+    val applied = local ?: file
+    if (isNsfw) prefs.setFileNsfw(applied.name, true)
+    prefs.pushAppliedWallpaper(applied.absolutePath)
+    prefs.recordWallpaperShown(history)
     null
 }

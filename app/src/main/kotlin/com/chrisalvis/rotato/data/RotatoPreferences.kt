@@ -387,6 +387,22 @@ class RotatoPreferences(private val context: Context) {
         context.dataStore.edit { it[CURRENT_INDEX] = index }
     }
 
+    /**
+     * Which of [size] pictures comes next in the in-order pool called [pool] ("schedule",
+     * "episode", "stealth"). These keep their own place: sharing the main queue's made every
+     * switch between them jump both to somewhere else.
+     */
+    suspend fun nextInOrder(pool: String, size: Int): Int {
+        if (size <= 0) return 0
+        var index = 0
+        context.dataStore.edit { prefs ->
+            val key = intPreferencesKey("order_index_$pool")
+            index = (prefs[key] ?: 0).mod(size)
+            prefs[key] = (index + 1) % size
+        }
+        return index
+    }
+
     suspend fun setWallpaperTarget(target: WallpaperTarget) {
         context.dataStore.edit { it[WALLPAPER_TARGET] = target.name }
     }

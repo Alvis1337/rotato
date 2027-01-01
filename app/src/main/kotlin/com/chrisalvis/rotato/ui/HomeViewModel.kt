@@ -660,6 +660,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             cancelRotation()
             preferences.setEnabled(false)
+            // Like deleting them one by one: a collection linked to the Library must not
+            // download everything straight back.
+            deleteFromLibrary(imageDir.listFiles()?.filter { it.isFile }.orEmpty().toSet())
             repository.clearAll()
             _images.update { emptyList() }
         }
@@ -941,6 +944,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 // Restore sources
                 val sourcesArr = json.optJSONArray("sources")
                 if (sourcesArr != null) {
+                    val currentSources = sourcesPrefs.sources.first()
                     for (i in 0 until sourcesArr.length()) {
                         val o = sourcesArr.getJSONObject(i)
                         val pluginId = o.optString("pluginId").ifBlank { o.optString("type") }
@@ -955,6 +959,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                                 apiUser = o.optString("apiUser", ""),
                                 tags = o.optString("tags", ""),
                                 wallhavenPurity = o.optString("wallhavenPurity", "110"),
+                                nsfwEnabled = if (o.has("nsfwEnabled")) o.optBoolean("nsfwEnabled")
+                                    else currentSources.firstOrNull { it.pluginId == pluginId && it.instanceId == o.optString("instanceId", "") }?.nsfwEnabled,
                                 extraConfig = o.optJSONObject("extraConfig")?.let { extra ->
                                     buildMap { extra.keys().forEach { k -> put(k, extra.optString(k)) } }
                                 } ?: emptyMap(),
@@ -1080,6 +1086,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                             addedAt = o.optLong("addedAt", System.currentTimeMillis()),
                             isVideo = o.optBoolean("isVideo", false),
                             isNsfw = o.optBoolean("isNsfw", false),
+                            followTag = o.optString("followTag", ""),
                         )
                         if (entry.listId.isNotBlank() && entry.sourceId.isNotBlank()) {
                             localLists.addWallpaperEntry(entry)

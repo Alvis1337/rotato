@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -240,38 +241,45 @@ fun Modifier.zoomTransform(state: ZoomState, active: Boolean, baseScale: () -> F
  * Tap toggles the surrounding UI, double tap zooms, pinch zooms, drag pans while zoomed.
  * Unzoomed one-finger drags pass through so the pager can swipe and the viewer can swipe-dismiss.
  */
+@Composable
 fun Modifier.zoomGestures(
     state: ZoomState,
     active: Boolean,
     onTap: () -> Unit,
     onLongPress: (() -> Unit)? = null,
-    /** Sees each tap first, with where it landed and the area's size; true means handled. Captured
-     *  once (like [onTap]), so read state inside it rather than closing over values. */
+    /** Sees each tap first, with where it landed and the area's size; true means handled. */
     onTapAt: ((Offset, IntSize) -> Boolean)? = null,
-): Modifier = this
-    .pointerInput(state, active) {
-        if (!active) return@pointerInput
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            do {
-                val event = awaitPointerEvent()
-                val fingers = event.changes.count { it.pressed }
-                // The lift-off event has no pressed pointers, so its centroid is Unspecified (NaN);
-                // feeding that in turned the offset into NaN and the zoomed image vanished.
-                val centroid = event.calculateCentroid()
-                if (fingers > 0 && centroid.isSpecified && (fingers >= 2 || state.zoomed)) {
-                    state.zoomAround(centroid, event.calculateZoom(), event.calculatePan())
-                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                }
-            } while (event.changes.any { it.pressed })
+): Modifier {
+    // The gesture detectors outlive a recomposition, so they call the latest callbacks: after Skip
+    // put another image on the same page, a long press still copied the previous one's link.
+    val tap by rememberUpdatedState(onTap)
+    val longPress by rememberUpdatedState(onLongPress)
+    val tapAt by rememberUpdatedState(onTapAt)
+    return this
+        .pointerInput(state, active) {
+            if (!active) return@pointerInput
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                do {
+                    val event = awaitPointerEvent()
+                    val fingers = event.changes.count { it.pressed }
+                    // The lift-off event has no pressed pointers, so its centroid is Unspecified (NaN);
+                    // feeding that in turned the offset into NaN and the zoomed image vanished.
+                    val centroid = event.calculateCentroid()
+                    if (fingers > 0 && centroid.isSpecified && (fingers >= 2 || state.zoomed)) {
+                        state.zoomAround(centroid, event.calculateZoom(), event.calculatePan())
+                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                    }
+                } while (event.changes.any { it.pressed })
+            }
         }
-    }
-    .pointerInput(state, active, onTapAt != null) {
-        coroutineScope {
-            detectTapGestures(
-                onTap = { pos -> if (onTapAt?.invoke(pos, size) != true) onTap() },
-                onDoubleTap = { tap -> if (active) launch { state.toggle(tap) } },
-                onLongPress = onLongPress?.let { cb -> { _: Offset -> cb() } },
-            )
+        .pointerInput(state, active, onLongPress != null) {
+            coroutineScope {
+                detectTapGestures(
+                    onTap = { pos -> if (tapAt?.invoke(pos, size) != true) tap() },
+                    onDoubleTap = { pos -> if (active) launch { state.toggle(pos) } },
+                    onLongPress = if (longPress == null) null else ({ _: Offset -> longPress?.invoke() ?: Unit }),
+                )
+            }
         }
-    }
+}

@@ -227,7 +227,7 @@ object DailyPick {
     fun historyItem(wp: BrainrotWallpaper) = WallpaperHistoryItem(
         thumbUrl = wp.thumbUrl, sampleUrl = wp.sampleUrl, fullUrl = wp.fullUrl,
         source = wp.source, timestamp = System.currentTimeMillis(),
-        tags = wp.tags, pageUrl = wp.pageUrl,
+        tags = wp.tags, pageUrl = wp.pageUrl, isNsfw = wp.isNsfw,
     )
 
     private fun toJson(wp: BrainrotWallpaper) = JSONObject().apply {

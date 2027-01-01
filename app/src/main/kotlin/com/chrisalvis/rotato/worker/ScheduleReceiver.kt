@@ -17,12 +17,15 @@ import com.chrisalvis.rotato.data.sanitizeFilename
 import com.chrisalvis.rotato.data.poolKey
 import com.chrisalvis.rotato.data.poolKeys
 import com.chrisalvis.rotato.data.findPoolFile
+import com.chrisalvis.rotato.data.poolFilesInUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -120,6 +123,54 @@ class ScheduleReceiver : BroadcastReceiver() {
             return result
         }
 
+        /** One switch at a time, so a missed schedule being caught up and its late alarm can't both run. */
+        private val switching = Mutex()
+
+        /**
+         * Re-arms every schedule's alarm, first applying one that was due while the phone was off
+         * or whose late alarm hasn't arrived yet. Arming alone replaced the overdue alarm with the
+         * next occurrence, so that day's switch never happened.
+         */
+        suspend fun rearmAll(context: Context) = withContext(Dispatchers.IO) {
+            switching.withLock {
+                val schedPrefs = SchedulePreferences(context)
+                val entries = schedPrefs.entries.first()
+                try {
+                    applyMissed(context, entries, schedPrefs)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Couldn't catch up on a missed schedule", e)
+                } finally {
+                    // Read again: catching up can take a while, and a schedule may have been edited meanwhile.
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        ScheduleManager.scheduleAll(context, schedPrefs.entries.first())
+                    }
+                }
+            }
+        }
+
+        private suspend fun applyMissed(context: Context, entries: List<ScheduleEntry>, schedPrefs: SchedulePreferences) {
+            val listPrefs = LocalListsPreferences(context)
+            val endedSeason = entries.firstOrNull {
+                it.enabled && it.isSeasonal && it.revertAtEnd && !it.inDateRange() && ScheduleManager.seasonEndOverdue(context, it)
+            }
+            if (endedSeason != null) {
+                Log.d(TAG, "Season end was missed for ${endedSeason.id}")
+                applyAfterSeason(context, endedSeason, entries, schedPrefs, listPrefs)
+                return
+            }
+            val enabled = entries.filter { it.enabled }
+            val seasonOn = enabled.any { it.seasonActive() }
+            // Only the schedule that should be on now; earlier ones were replaced by it anyway.
+            val due = enabled.filter { it.isSeasonal == seasonOn }
+                .mapNotNull { e -> ScheduleManager.previousTriggerTime(e)?.let { e to it } }
+                .maxByOrNull { it.second }?.first ?: return
+            if (!ScheduleManager.overdue(context, due)) return
+            Log.d(TAG, "Schedule ${due.id} was missed; applying it now")
+            applyEntry(context, due, entries, schedPrefs, listPrefs)
+        }
+
         internal fun enqueueRotation(context: Context) {
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(
@@ -173,28 +224,7 @@ class ScheduleReceiver : BroadcastReceiver() {
                 return imageDir.listFiles()?.count() ?: 0
             }
             val wallpapers = listPrefs.allWallpapers.first().filter { it.listId in listIds }
-            val feedRepo = FeedRepository(imageDir)
-            val prefs = RotatoPreferences(context)
-
-            // Download any missing wallpapers
-            wallpapers.forEach { entry ->
-                val key = poolKey(entry.source, entry.sourceId)
-                val alreadyOnDisk = imageDir.listFiles()?.toList().orEmpty().findPoolFile(entry.source, entry.sourceId) != null
-                if (alreadyOnDisk) return@forEach
-                when {
-                    entry.source == "device" && entry.fullUrl.startsWith("list_images/") -> {
-                        val src = File(context.filesDir, entry.fullUrl)
-                        if (src.exists()) {
-                            val ext = src.extension.ifBlank { "jpg" }
-                            runCatching { src.copyTo(File(imageDir, "$key.$ext"), overwrite = true) }
-                        }
-                    }
-                    entry.fullUrl.isNotBlank() -> {
-                        val fileName = feedRepo.downloadWallpaper(entry.sourceId, entry.fullUrl, entry.sampleUrl.ifBlank { entry.thumbUrl }, source = entry.source)
-                        if (fileName != null && entry.isNsfw) prefs.setFileNsfw(fileName, true)
-                    }
-                }
-            }
+            downloadMissing(context, wallpapers)
 
             // Remove files that are tracked in OTHER collections but not the active one.
             // applyEntry already calls removeRotationFiles for other *scheduled* lists, but may
@@ -214,14 +244,69 @@ class ScheduleReceiver : BroadcastReceiver() {
                 .filter { it.listId in stillLinkedIds }
                 .flatMap { poolKeys(it.source, it.sourceId) }
                 .toSet()
+            // Library photos saved to a collection are that collection's only copy.
+            val inUse = allEntries.poolFilesInUse()
             imageDir.listFiles()?.forEach { file ->
                 val stem = file.nameWithoutExtension
-                if (stem !in validKeys && stem in otherCollectionKeys && stem !in stillLinkedKeys) file.delete()
+                if (stem !in validKeys && stem in otherCollectionKeys && stem !in stillLinkedKeys && file.name !in inUse) file.delete()
             }
 
             // Count only this list's wallpapers that are now present on disk.
             val onDisk = imageDir.listFiles()?.toList().orEmpty()
             return wallpapers.count { wp -> onDisk.findPoolFile(wp.source, wp.sourceId) != null }
+        }
+
+        /**
+         * Gets [entries] that aren't in the rotation pool yet, leaving out ones whose pool key is
+         * in [skip]. Returns how many arrived.
+         */
+        internal suspend fun downloadMissing(
+            context: Context,
+            entries: List<com.chrisalvis.rotato.data.LocalWallpaperEntry>,
+            skip: Set<String> = emptySet(),
+        ): Int = withContext(Dispatchers.IO) {
+            val imageDir = File(context.filesDir, "rotato_images").also { it.mkdirs() }
+            val feedRepo = FeedRepository(imageDir)
+            val prefs = RotatoPreferences(context)
+            var added = 0
+            entries.forEach { entry ->
+                if (skip.isNotEmpty() && poolKeys(entry.source, entry.sourceId).any { it in skip }) return@forEach
+                val key = poolKey(entry.source, entry.sourceId)
+                val alreadyOnDisk = imageDir.listFiles()?.toList().orEmpty().findPoolFile(entry.source, entry.sourceId) != null
+                if (alreadyOnDisk) return@forEach
+                when {
+                    entry.source == "device" && entry.fullUrl.startsWith("list_images/") -> {
+                        val src = File(context.filesDir, entry.fullUrl)
+                        if (src.exists()) {
+                            val ext = src.extension.ifBlank { "jpg" }
+                            if (runCatching { src.copyTo(File(imageDir, "$key.$ext"), overwrite = true) }.isSuccess) added++
+                        }
+                    }
+                    entry.fullUrl.isNotBlank() -> {
+                        val fileName = feedRepo.downloadWallpaper(entry.sourceId, entry.fullUrl, entry.sampleUrl.ifBlank { entry.thumbUrl }, source = entry.source)
+                        if (fileName != null) {
+                            added++
+                            if (entry.isNsfw) prefs.setFileNsfw(fileName, true)
+                        }
+                    }
+                }
+            }
+            added
+        }
+
+        /**
+         * Downloads what the collections in rotation ([listIds], or all of them) are still missing,
+         * for images added while the app is closed. Ones deleted from the Library stay deleted.
+         */
+        internal suspend fun downloadForRotation(context: Context, listIds: Set<String>? = null): Int {
+            val listPrefs = LocalListsPreferences(context)
+            val linked = listPrefs.lists.first().filter { it.useAsRotation && (listIds == null || it.id in listIds) }.mapTo(HashSet()) { it.id }
+            if (linked.isEmpty()) return 0
+            return downloadMissing(
+                context,
+                listPrefs.allWallpapers.first().filter { it.listId in linked },
+                skip = RotatoPreferences(context).libraryRemovedKeys.first(),
+            )
         }
 
         /**
@@ -249,9 +334,10 @@ class ScheduleReceiver : BroadcastReceiver() {
         ) {
             val wallpapers = listPrefs.wallpapersForList(listId).first()
             val imageDir = File(context.filesDir, "rotato_images")
+            val inUse = listPrefs.allWallpapers.first().poolFilesInUse()
             wallpapers.forEach { entry ->
                 val file = imageDir.listFiles()?.toList().orEmpty().findPoolFile(entry.source, entry.sourceId)
-                if (file != null && file.nameWithoutExtension !in keepKeys) file.delete()
+                if (file != null && file.nameWithoutExtension !in keepKeys && file.name !in inUse) file.delete()
             }
         }
     }
@@ -274,6 +360,12 @@ class ScheduleReceiver : BroadcastReceiver() {
                     }
 
                     fired = entry
+                    switching.withLock {
+                    // The app starting up may have caught up on this alarm already.
+                    val isSeasonEnd = intent.action == ScheduleManager.ACTION_SEASON_END
+                    val dueAt = if (isSeasonEnd) ScheduleManager.previousSeasonEndTime(entry) else ScheduleManager.previousTriggerTime(entry)
+                    val lastRan = schedPrefs.entries.first().find { it.id == entryId }?.lastFiredMs ?: 0L
+                    if (dueAt != null && lastRan >= dueAt) return@withTimeout
                     if (!entry.enabled) {
                         // Entry was disabled after alarm was queued — skip silently.
                         schedPrefs.recordTrigger(entryId, "skipped: disabled")
@@ -294,6 +386,7 @@ class ScheduleReceiver : BroadcastReceiver() {
 
                     Log.d(TAG, "  listIds=${entry.listIds}")
                     applyEntry(context, entry, entries, schedPrefs, listPrefs)
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Timed out processing entry $entryId", e)

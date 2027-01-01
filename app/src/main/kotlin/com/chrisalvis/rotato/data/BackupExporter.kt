@@ -50,6 +50,7 @@ suspend fun buildBackupJson(context: Context): String {
                 put("apiUser", s.apiUser)
                 put("tags", s.tags)
                 put("wallhavenPurity", s.wallhavenPurity)
+                s.nsfwEnabled?.let { put("nsfwEnabled", it) }
                 if (s.extraConfig.isNotEmpty()) {
                     put("extraConfig", JSONObject().apply {
                         s.extraConfig.forEach { (k, v) -> put(k, v) }
@@ -113,6 +114,7 @@ suspend fun buildBackupJson(context: Context): String {
                 put("addedAt", e.addedAt)
                 put("isVideo", e.isVideo)
                 put("isNsfw", e.isNsfw)
+                if (e.followTag.isNotBlank()) put("followTag", e.followTag)
             })
         }
     }

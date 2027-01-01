@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.chrisalvis.rotato.data.SchedulePreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -17,7 +16,7 @@ class ExactAlarmPermissionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                ScheduleManager.scheduleAll(context, SchedulePreferences(context).entries.first())
+                ScheduleReceiver.rearmAll(context)
             } finally {
                 pendingResult.finish()
             }

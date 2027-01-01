@@ -66,6 +66,8 @@ class DislikeWallpaperReceiver : BroadcastReceiver() {
                 val matched = listPrefs.allWallpapers.first()
                     .filter { it.sourceId == wallpaper.id || (wallpaper.fullUrl.isNotBlank() && it.fullUrl == wallpaper.fullUrl) }
 
+                matched.filter { it.source != "device" }.forEach { prefs.addBlockedImageKey("${it.source}:${it.sourceId}") }
+
                 // Pool files are named after the collection entry's sourceId (or, for direct
                 // Discover downloads, the URL's file stem), not the full URL used as wallpaper.id
                 // for remote sources, so match on all of them or the file keeps rotating.

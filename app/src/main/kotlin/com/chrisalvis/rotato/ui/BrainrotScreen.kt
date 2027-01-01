@@ -114,6 +114,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import com.chrisalvis.rotato.data.MinResolution
 import com.chrisalvis.rotato.data.plugins.PluginRepository
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -319,7 +320,13 @@ fun BrainrotScreen(
     var restoreScrollIndex by remember { mutableIntStateOf(-1) }
     LaunchedEffect(selectedItem, gridMode) {
         if (selectedItem == null && restoreScrollIndex >= 0) {
-            if (gridMode) compactGridState.scrollToItem(restoreScrollIndex) else gridState.scrollToItem(restoreScrollIndex)
+            // Still on screen: leave the grid where it is rather than jump it to that image's row.
+            val target = restoreScrollIndex
+            val onScreen = if (gridMode) compactGridState.layoutInfo.visibleItemsInfo.any { it.index == target }
+                else gridState.layoutInfo.visibleItemsInfo.any { it.index == target }
+            if (!onScreen) {
+                if (gridMode) compactGridState.scrollToItem(target) else gridState.scrollToItem(target)
+            }
             restoreScrollIndex = -1
         } else if (selectedItem != null) {
             val idx = gridItems.indexOfFirst { it.id == selectedItem!!.id && it.source == selectedItem!!.source }
@@ -329,13 +336,18 @@ fun BrainrotScreen(
     // A new search (or any reset) starts at the top. The grid is empty while the first page loads,
     // so scroll again once it arrives; a scroll on the empty grid alone could be lost, and closing
     // the viewer to search a tag must not restore the old position over the new results.
-    LaunchedEffect(resetVersion, gridMode) {
-        if (resetVersion > 0) {
+    // Only for a reset not handled yet: coming back from another tab, or switching the grid's size,
+    // runs this again and used to throw the user back to the top.
+    var handledReset by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(resetVersion) {
+        if (resetVersion < handledReset) handledReset = 0 // a new session counts from zero again
+        if (resetVersion > handledReset) {
             restoreScrollIndex = -1
             if (gridMode) compactGridState.scrollToItem(0) else gridState.scrollToItem(0)
             snapshotFlow { gridItems.isNotEmpty() }.first { it }
             withFrameNanos { }
             if (gridMode) compactGridState.scrollToItem(0) else gridState.scrollToItem(0)
+            handledReset = resetVersion
         }
     }
     var showCreateListDialog by remember { mutableStateOf(false) }
@@ -622,7 +634,7 @@ fun BrainrotScreen(
         val moodColour = rememberMoodColor(topItemUrl)
         // Double-tap (or Save in the peek) puts it in the current collection without opening anything.
         val quickSave: (BrainrotWallpaper) -> Unit = { wp ->
-            if (lists.isEmpty()) onAddToList(wp) else vm.addToList(selectedListId ?: lists.first().id, wp, leaveGrid = false)
+            if (lists.isEmpty()) onAddToList(wp) else vm.addToList((lists.firstOrNull { it.id == selectedListId } ?: lists.first()).id, wp, leaveGrid = false)
         }
         var peekItem by remember { mutableStateOf<BrainrotWallpaper?>(null) }
         // Where each tile sits on screen, so the viewer can grow out of the one that was tapped.
@@ -1640,6 +1652,8 @@ private fun WallpaperDetailOverlay(
     val slideProgress = remember { Animatable(0f) }
     // On a video the slideshow waits for it to play all the way through; this is how far it is.
     var videoProgress by remember { mutableFloatStateOf(0f) }
+    // A video that failed or is stuck loading never plays through, so it's timed like a picture.
+    var unplayableVideo by remember { mutableStateOf<String?>(null) }
 
     // Guard: if all items are removed (last image blocked/skipped), close the overlay cleanly.
     if (items.isEmpty()) {
@@ -1659,6 +1673,7 @@ private fun WallpaperDetailOverlay(
         if (!(viewerSettings.keepChromeHidden && chromeHiddenByTap)) chromeVisible = true
         zoom.reset()
         showInfoExpanded = false
+        unplayableVideo = null
         onPageChanged(wallpaper)
     }
 
@@ -1849,6 +1864,8 @@ private fun WallpaperDetailOverlay(
                             coroutineScope.launch { pagerState.animateScrollToPage(page + 1) }
                         }
                     },
+                    onPlaying = { unplayableVideo = null },
+                    onUnplayable = { unplayableVideo = "${item.source}:${item.id}" },
                     onProgress = { videoProgress = it },
                     posterUrl = item.thumbUrl.ifBlank { item.sampleUrl }.takeUnless { it.isBlank() || MediaType.isVideoUrl(it) },
                 )
@@ -2089,20 +2106,33 @@ private fun WallpaperDetailOverlay(
 
         // Slideshow: the thumb cluster in the bottom corner, the timer, and the screen kept awake.
         val slideTimerOn = slideTimerActive
-        LaunchedEffect(slideTimerOn, pagerState.settledPage, viewerSettings.slideshowIntervalSecs, items.size) {
+        LaunchedEffect(slideTimerOn, pagerState.settledPage, viewerSettings.slideshowIntervalSecs, items.size, unplayableVideo) {
             slideProgress.snapTo(0f)
             videoProgress = 0f
             if (!slideTimerOn) return@LaunchedEffect
             // Videos aren't timed: the player moves on when one has played through.
-            if (items.getOrNull(pagerState.settledPage)?.isVideo == true) return@LaunchedEffect
+            val showing = items.getOrNull(pagerState.settledPage)
+            if (showing?.isVideo == true && unplayableVideo != "${showing.source}:${showing.id}") return@LaunchedEffect
             // At the end of what's loaded this waits; more arriving (items.size) starts it again.
             val next = pagerState.settledPage + 1
             if (next >= items.size) return@LaunchedEffect
-            slideProgress.animateTo(
-                1f,
-                tween(durationMillis = viewerSettings.slideshowIntervalSecs * 1000, easing = LinearEasing)
-            )
-            pagerState.animateScrollToPage(next)
+            while (true) {
+                slideProgress.snapTo(0f)
+                slideProgress.animateTo(
+                    1f,
+                    tween(durationMillis = viewerSettings.slideshowIntervalSecs * 1000, easing = LinearEasing)
+                )
+                // A finger on the page (or a swipe let go halfway) cancels the turn, which used to
+                // end the slideshow there for good; wait for it and time this page again.
+                snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+                try {
+                    pagerState.animateScrollToPage(next)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    ensureActive()
+                }
+                snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+                if (pagerState.settledPage == next) break
+            }
         }
         val hostView = androidx.compose.ui.platform.LocalView.current
         DisposableEffect(slideTimerOn) {
@@ -2727,6 +2757,7 @@ private fun NoResultsState(
         NoResultsReason.WIFI_ONLY -> "Wi-Fi only mode is on — connect to Wi-Fi or disable it in Settings."
         NoResultsReason.SEARCH_EMPTY -> "No wallpapers match your search. Try clearing the query or changing filters."
         NoResultsReason.EXHAUSTED -> "All sources have been exhausted. Try refreshing or adjusting your filters."
+        NoResultsReason.UNREACHABLE -> "None of your sources could be reached. Check your connection; this loads by itself once you're back online."
         null -> "Check Settings → Sources for red health indicators, or enable more sources."
     }
 
@@ -2739,7 +2770,7 @@ private fun NoResultsState(
                 .padding(32.dp)
         ) {
             Icon(Icons.Default.ImageNotSupported, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.outline)
-            Text("No wallpapers found", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (noResultsReason == NoResultsReason.UNREACHABLE) "Can't reach your sources" else "No wallpapers found", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (searchQuery.isNotBlank()) {
                 Text(
                     "Searching for: \"$searchQuery\"",

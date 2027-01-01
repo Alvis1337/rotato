@@ -2,6 +2,7 @@ package com.chrisalvis.rotato.data.plugins
 
 import com.chrisalvis.rotato.data.matches
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,7 +13,56 @@ import java.util.concurrent.TimeUnit
 
 internal val BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-internal val http = com.chrisalvis.rotato.data.SharedHttp.withTimeouts(15, 20)
+internal val http = com.chrisalvis.rotato.data.SharedHttp.withTimeouts(15, 20).newBuilder()
+    .addInterceptor { chain ->
+        val trouble = FetchTrouble.current.get()
+        try {
+            chain.proceed(chain.request()).also { resp ->
+                // "Not found" is an answer: the site is fine, it just has nothing for this search.
+                if (resp.isSuccessful || resp.code == 404) trouble?.answered()
+                else trouble?.failed("The site answered with error ${resp.code}")
+            }
+        } catch (e: java.io.IOException) {
+            trouble?.failed(e.message ?: e.javaClass.simpleName)
+            throw e
+        }
+    }
+    .build()
+
+/** The site couldn't be reached or refused every request, as opposed to having no matches. */
+class SourceUnavailableException(message: String) : java.io.IOException(message)
+
+/**
+ * What happened to the requests of one page load. The engines turn every failure into "no
+ * results", so without this being offline looked the same as a search nothing matches.
+ */
+internal class FetchTrouble {
+    private val answers = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var problem: String? = null
+
+    /** The latest request failed or was refused, so asking for more pages won't help. */
+    @Volatile var lastFailed = false
+        private set
+
+    fun answered() { answers.incrementAndGet(); lastFailed = false }
+    fun failed(message: String) { problem = message; lastFailed = true }
+
+    /** Why there's no result, when no request got an answer. */
+    val reason: String? get() = problem?.takeIf { answers.get() == 0 }
+
+    companion object {
+        /** Set for the duration of a load; follows it across threads as a coroutine context element. */
+        val current = ThreadLocal<FetchTrouble?>()
+    }
+}
+
+/** Runs [load], and throws [SourceUnavailableException] if it came back empty because no request was answered. */
+internal suspend fun <T> reportingTrouble(isEmpty: (T) -> Boolean, load: suspend () -> T): T {
+    val trouble = FetchTrouble()
+    val result = withContext(FetchTrouble.current.asContextElement(trouble)) { load() }
+    if (isEmpty(result)) trouble.reason?.let { throw SourceUnavailableException(it) }
+    return result
+}
 
 internal fun String.urlEncode() = URLEncoder.encode(this, "UTF-8")
 

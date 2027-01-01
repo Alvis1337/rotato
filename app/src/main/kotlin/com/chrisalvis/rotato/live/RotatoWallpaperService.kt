@@ -56,7 +56,19 @@ class RotatoWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = RotatoEngine()
 
     /** [subject] is the picture's subject cut out (smaller than [bitmap]), drawn over the depth clock. */
-    private class Frame(val bitmap: Bitmap, val focus: PointF, val crops: Map<Point, Rect>, val subject: Bitmap? = null)
+    private class Frame(
+        val bitmap: Bitmap,
+        val focus: PointF,
+        val crops: Map<Point, Rect>,
+        val subject: Bitmap? = null,
+        /** Tiny blurred copy shown instead of [bitmap] while the phone is locked. Null when the picture may show there. */
+        val cover: Bitmap? = null,
+    ) {
+        fun recycle() {
+            bitmap.recycle()
+            cover?.recycle()
+        }
+    }
 
     inner class RotatoEngine : Engine(), SharedPreferences.OnSharedPreferenceChangeListener, SensorEventListener {
         private val main = Handler(Looper.getMainLooper())
@@ -122,7 +134,13 @@ class RotatoWallpaperService : WallpaperService() {
         // "Change every N unlocks": the screen being unlocked, counted while this engine runs.
         private val unlockReceiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                    // Cover up now, so the picture isn't what the lock screen opens with.
+                    coverForLock()
+                    return
+                }
                 if (intent.action != Intent.ACTION_USER_PRESENT) return
+                uncover()
                 // The depth clock hides on the lock screen; bring it back now.
                 if (depthClock) scheduleFrame()
                 if (isPreview) return
@@ -167,9 +185,10 @@ class RotatoWallpaperService : WallpaperService() {
                 this@RotatoWallpaperService, powerReceiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             updatePower(sticky)
-            // USER_PRESENT is a protected system broadcast, so it can't be sent by other apps.
+            // USER_PRESENT and SCREEN_OFF are protected system broadcasts, so they can't be sent by other apps.
             androidx.core.content.ContextCompat.registerReceiver(
-                this@RotatoWallpaperService, unlockReceiver, android.content.IntentFilter(Intent.ACTION_USER_PRESENT),
+                this@RotatoWallpaperService, unlockReceiver,
+                android.content.IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_SCREEN_OFF) },
                 androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
             )
         }
@@ -200,8 +219,8 @@ class RotatoWallpaperService : WallpaperService() {
             releasePlayer()
             detachRenderer()
             loaderThread.quitSafely()
-            current?.bitmap?.recycle()
-            previous?.bitmap?.recycle()
+            current?.recycle()
+            previous?.recycle()
             current = null
             previous = null
             super.onDestroy()
@@ -256,6 +275,7 @@ class RotatoWallpaperService : WallpaperService() {
                 if (videoPath != null) releasePlayer() else player?.pause()
                 stopSensors()
                 main.removeCallbacks(frameCallback)
+                if (!isInteractive()) coverForLock()
             }
         }
 
@@ -306,6 +326,7 @@ class RotatoWallpaperService : WallpaperService() {
         private fun load(fade: Boolean) {
             val token = ++loadToken
             val published = prefs.getString(LiveWallpaper.KEY_PATH, null)
+            hideOnLock = prefs.getBoolean(LiveWallpaper.KEY_LOCK_HIDE, false)
             if (published != null && prefs.getBoolean(LiveWallpaper.KEY_VIDEO, false)) {
                 // A new video gets its own retry.
                 if (videoPath != published) videoRetries = 0
@@ -315,6 +336,8 @@ class RotatoWallpaperService : WallpaperService() {
             }
             videoPath = null
             posterFor = null
+            videoCovered = false
+            val hide = published != null && hideOnLock
             val crops = LiveWallpaper.parseCrops(prefs.getString(LiveWallpaper.KEY_CROPS, null))
             loader.post {
                 // The published image is already fitted to the screen (its crops are in its
@@ -330,16 +353,18 @@ class RotatoWallpaperService : WallpaperService() {
                 }
                 val focus = runCatching { findFocusPoint(bmp) }.getOrDefault(PointF(0.5f, 0.5f))
                 val subject = if (depthClock) runCatching { subjectCutout(bmp) }.getOrNull() else null
+                val cover = if (hide) coverOf(bmp) else null
                 main.post {
                     if (token != loadToken) {
                         bmp.recycle()
+                        cover?.recycle()
                         return@post
                     }
                     releasePlayer()
                     freshSurfaceAfterVideo()
-                    previous?.bitmap?.recycle()
-                    previous = if (fade) current else current?.let { it.bitmap.recycle(); null }
-                    current = Frame(bmp, focus, crops, subject)
+                    previous?.recycle()
+                    previous = if (fade) current else current?.let { it.recycle(); null }
+                    current = Frame(bmp, focus, crops, subject, cover)
                     fadeStart = SystemClock.uptimeMillis()
                     scheduleFrame()
                 }
@@ -348,13 +373,13 @@ class RotatoWallpaperService : WallpaperService() {
 
         /**
          * Before anything is published, show the newest image in the rotation pool, leaving out
-         * NSFW ones while the content filter is on. Runs on the loader thread (it reads DataStore).
+         * NSFW ones while the content filter is on or they are kept off the lock screen. Runs on the loader thread (it reads DataStore).
          */
         private fun fallbackPath(): String? {
             val hidden = runCatching {
                 runBlocking {
                     val rotatoPrefs = RotatoPreferences(this@RotatoWallpaperService)
-                    if (rotatoPrefs.nsfwHidden.first()) rotatoPrefs.nsfwFileNames.first() else emptySet()
+                    if (rotatoPrefs.nsfwHidden.first() || rotatoPrefs.nsfwHomeOnly.first()) rotatoPrefs.nsfwFileNames.first() else emptySet()
                 }
             }.getOrNull() ?: return null
             return File(filesDir, "rotato_images").listFiles()
@@ -362,11 +387,56 @@ class RotatoWallpaperService : WallpaperService() {
                 ?.maxByOrNull { it.lastModified() }?.absolutePath
         }
 
+        /** The published picture or video must not be readable while the phone is locked. */
+        private var hideOnLock = false
+        /** A video waits behind a blurred still of itself until the phone is unlocked. */
+        private var videoCovered = false
+        private val power by lazy { getSystemService(android.os.PowerManager::class.java) }
+
+        private fun isInteractive(): Boolean = power?.isInteractive != false
+
+        private fun shouldCover(): Boolean = !isPreview && (isKeyguardLocked() || !isInteractive())
+
+        /** Blurred beyond recognition but in the picture's colours. */
+        private fun coverOf(bmp: Bitmap): Bitmap? = runCatching {
+            com.chrisalvis.rotato.data.blurredThumbnail(bmp, (minOf(bmp.width, bmp.height) / 18).coerceAtLeast(1))
+        }.getOrNull()
+
+        private fun coverForLock() {
+            if (!hideOnLock) return
+            val video = videoPath
+            if (video != null) coverVideo(video) else drawFrame()
+        }
+
+        private fun uncover() {
+            val video = videoPath
+            when {
+                videoCovered && video != null -> if (visible) playVideo(video)
+                current?.cover != null -> scheduleFrame()
+            }
+        }
+
+        private fun coverVideo(path: String) {
+            releasePlayer()
+            videoCovered = true
+            if (posterFor == path && current?.cover != null) {
+                drawFrame()
+                return
+            }
+            freshSurfaceAfterVideo()
+            showVideoPoster(path)
+        }
+
         private fun playVideo(path: String) {
+            if (hideOnLock && shouldCover()) {
+                coverVideo(path)
+                return
+            }
+            videoCovered = false
             main.removeCallbacks(frameCallback)
             releasePlayer()
-            current?.bitmap?.recycle()
-            previous?.bitmap?.recycle()
+            current?.recycle()
+            previous?.recycle()
             current = null
             previous = null
             posterFor = null
@@ -427,6 +497,7 @@ class RotatoWallpaperService : WallpaperService() {
 
         /** Shows the first frame of a video that won't play, so the wallpaper isn't left black. */
         private fun showVideoPoster(path: String) {
+            val hide = hideOnLock
             loader.post {
                 val bmp = runCatching {
                     val retriever = MediaMetadataRetriever()
@@ -438,15 +509,17 @@ class RotatoWallpaperService : WallpaperService() {
                     }
                 }.getOrNull() ?: return@post
                 val focus = runCatching { findFocusPoint(bmp) }.getOrDefault(PointF(0.5f, 0.5f))
+                val cover = if (hide) coverOf(bmp) else null
                 main.post {
                     if (videoPath != path || player != null) {
                         bmp.recycle()
+                        cover?.recycle()
                         return@post
                     }
-                    previous?.bitmap?.recycle()
+                    previous?.recycle()
                     previous = null
-                    current?.bitmap?.recycle()
-                    current = Frame(bmp, focus, emptyMap())
+                    current?.recycle()
+                    current = Frame(bmp, focus, emptyMap(), cover = cover)
                     fadeStart = SystemClock.uptimeMillis() - fadeMs
                     posterFor = path
                     scheduleFrame()
@@ -581,7 +654,7 @@ class RotatoWallpaperService : WallpaperService() {
                 if (Color.alpha(tint) > 0) canvas.drawColor(tint)
             }
             if (fadeT >= 1f && prev != null) {
-                prev.bitmap.recycle()
+                prev.recycle()
                 previous = null
             }
             return fadeT < 1f || revealT < 1f || (visible && !saving && (drift || parallax))
@@ -634,6 +707,13 @@ class RotatoWallpaperService : WallpaperService() {
             srcRect.set(left, top, left + srcW, top + srcH)
             dstRect.set(0f, 0f, width.toFloat(), height.toFloat())
             drawMatrix.setRectToRect(srcRect, dstRect, android.graphics.Matrix.ScaleToFit.FILL)
+            val cover = frame.cover
+            if (cover != null && !cover.isRecycled && shouldCover()) {
+                subjectMatrix.set(drawMatrix)
+                subjectMatrix.preScale(bmp.width.toFloat() / cover.width, bmp.height.toFloat() / cover.height)
+                canvas.drawBitmap(cover, subjectMatrix, paint)
+                return
+            }
             canvas.drawBitmap(bmp, drawMatrix, paint)
             if (depthClock && !isKeyguardLocked()) {
                 // Clock first, then the subject cut out on top of it, so the clock sits behind them.

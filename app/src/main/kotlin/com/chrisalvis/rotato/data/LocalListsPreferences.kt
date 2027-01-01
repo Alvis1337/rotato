@@ -133,14 +133,14 @@ class LocalListsPreferences(private val context: Context) {
 
     /**
      * Moves entries to [targetListId] in one transaction. Entries already in the target (same
-     * source id or URL) are dropped instead of duplicated. Returns how many were moved.
+     * post or URL) are dropped instead of duplicated. Returns how many were moved.
      */
     suspend fun moveEntries(entryIds: Set<String>, targetListId: String): Int {
         ensureMigrated()
         if (entryIds.isEmpty()) return 0
         return db.withTransaction {
             val inTarget = dao.entriesIn(targetListId).mapNotNull { it.toEntry() }
-            val ids = inTarget.mapTo(HashSet()) { it.sourceId }
+            val ids = inTarget.mapTo(HashSet()) { it.postKey }
             val urls = inTarget.mapNotNullTo(HashSet()) { it.fullUrl.ifBlank { null } }
             val drop = mutableListOf<String>()
             var moved = 0
@@ -148,11 +148,11 @@ class LocalListsPreferences(private val context: Context) {
             val moving = entryIds.chunked(500).flatMap { dao.entriesById(it) }.mapNotNull { it.toEntry() }
             for (e in moving) {
                 if (e.listId == targetListId) continue
-                if (e.sourceId in ids || (e.fullUrl.isNotBlank() && e.fullUrl in urls)) {
+                if (e.postKey in ids || (e.fullUrl.isNotBlank() && e.fullUrl in urls)) {
                     drop += e.id
                     continue
                 }
-                ids += e.sourceId
+                ids += e.postKey
                 if (e.fullUrl.isNotBlank()) urls += e.fullUrl
                 val m = e.copy(listId = targetListId)
                 dao.moveEntry(m.id, targetListId, entryJson(m))
@@ -214,18 +214,25 @@ class LocalListsPreferences(private val context: Context) {
 
     suspend fun setMalConfig(listId: String, config: MalCollectionConfig?) { updateList(listId) { it.copy(malConfig = config) } }
 
+    /** Changes what a collection follows from its current settings, so ones changed meanwhile survive. */
+    suspend fun updateMalWatching(listId: String, change: (MalWatchingConfig) -> MalWatchingConfig) {
+        updateList(listId) { l -> l.malWatching?.let { l.copy(malWatching = change(it)) } ?: l }
+    }
+
     suspend fun setMalWatching(listId: String, config: MalWatchingConfig?) { updateList(listId) { it.copy(malWatching = config) } }
 
     /**
      * [explicit] marks a save the user made themselves; only that lets a Library-linked collection
      * bring back an image they deleted from the Library (automatic fills must not).
      */
-    suspend fun addWallpaper(listId: String, wallpaper: BrainrotWallpaper, explicit: Boolean = false): Boolean {
+    suspend fun addWallpaper(listId: String, wallpaper: BrainrotWallpaper, explicit: Boolean = false, followTag: String = ""): Boolean {
         ensureMigrated()
         // Cleared first (and even if it's already saved) so the Library sync never sees a stale block.
         if (explicit) RotatoPreferences(context).clearLibraryRemovedKeys(poolKeys(wallpaper.source, wallpaper.id))
         val added = db.withTransaction {
-            if (dao.countMatching(listId, wallpaper.id, wallpaper.fullUrl) > 0) return@withTransaction false
+            // The collection may have been deleted meanwhile; saving into it would vanish silently.
+            if (dao.collection(listId) == null) return@withTransaction false
+            if (dao.countMatching(listId, wallpaper.source, wallpaper.id, wallpaper.fullUrl) > 0) return@withTransaction false
             val entry = LocalWallpaperEntry(
                 listId = listId,
                 sourceId = wallpaper.id,
@@ -237,7 +244,8 @@ class LocalListsPreferences(private val context: Context) {
                 pageUrl = wallpaper.pageUrl,
                 tags = wallpaper.tags,
                 isVideo = wallpaper.isVideo,
-                isNsfw = wallpaper.isNsfw
+                isNsfw = wallpaper.isNsfw,
+                followTag = followTag,
             )
             dao.insertEntries(listOf(entry.toRow()))
             true
@@ -276,9 +284,9 @@ class LocalListsPreferences(private val context: Context) {
         db.withTransaction {
             val existing = HashSet<Pair<String, String>>()
             entries.map { it.listId }.distinct().forEach { listId ->
-                dao.entriesIn(listId).forEach { existing += it.listId to it.sourceId }
+                dao.entriesIn(listId).forEach { existing += it.listId to postKey(it.source, it.sourceId) }
             }
-            val fresh = entries.filter { existing.add(it.listId to it.sourceId) }
+            val fresh = entries.filter { existing.add(it.listId to it.postKey) }
             if (fresh.isNotEmpty()) dao.insertEntries(fresh.map { it.toRow() })
         }
     }
@@ -427,7 +435,8 @@ class LocalListsPreferences(private val context: Context) {
                 tags = if (tagsArr != null) (0 until tagsArr.length()).map { tagsArr.getString(it) } else emptyList(),
                 addedAt = o.optLong("addedAt", System.currentTimeMillis()),
                 isVideo = o.optBoolean("isVideo", false),
-                isNsfw = o.optBoolean("isNsfw", false)
+                isNsfw = o.optBoolean("isNsfw", false),
+                followTag = o.optString("followTag", ""),
             )
         }
     } catch (_: Exception) { emptyList() }
@@ -449,10 +458,16 @@ class LocalListsPreferences(private val context: Context) {
                     put("addedAt", e.addedAt)
                     put("isVideo", e.isVideo)
                     put("isNsfw", e.isNsfw)
+                    if (e.followTag.isNotBlank()) put("followTag", e.followTag)
                 })
             }
         }.toString()
 }
+
+/** Identifies a post. Sites reuse the same numeric ids, so an id alone can mean two pictures. */
+fun postKey(source: String, sourceId: String): String = "${source.lowercase()}:$sourceId"
+
+val LocalWallpaperEntry.postKey: String get() = postKey(source, sourceId)
 
 internal fun malWatchingJson(c: MalWatchingConfig): JSONObject = JSONObject().apply {
     put("perShow", c.perShow)

@@ -75,6 +75,7 @@ class FavoriteWallpaperReceiver : BroadcastReceiver() {
                     source = lastSource.ifBlank { current.source },
                     pageUrl = current.pageUrl,
                     tags = current.tags,
+                    isNsfw = current.isNsfw,
                 )
             } else {
                 wallpaperFromUrls(
@@ -110,6 +111,7 @@ class FavoriteWallpaperReceiver : BroadcastReceiver() {
             source = item.source,
             pageUrl = item.pageUrl,
             tags = item.tags,
+            isNsfw = item.isNsfw,
         )
 
         fun wallpaperFromUrls(
@@ -118,6 +120,7 @@ class FavoriteWallpaperReceiver : BroadcastReceiver() {
             source: String,
             pageUrl: String = "",
             tags: List<String> = emptyList(),
+            isNsfw: Boolean = false,
         ): BrainrotWallpaper? {
             val resolvedFullUrl = fullUrl.ifBlank { thumbUrl }.trim()
             val resolvedThumbUrl = thumbUrl.ifBlank { resolvedFullUrl }.trim()
@@ -133,6 +136,7 @@ class FavoriteWallpaperReceiver : BroadcastReceiver() {
                 resolution = "",
                 pageUrl = pageUrl,
                 tags = tags,
+                isNsfw = isNsfw,
             )
         }
 

@@ -156,5 +156,18 @@ object HdUpgrade {
         // Rotation collections download the sharper copies into the pool now.
         val rotationIds = prefs.lists.first().filter { it.useAsRotation }.mapTo(HashSet()) { it.id }
         if (rotationIds.isNotEmpty()) com.chrisalvis.rotato.worker.ScheduleReceiver.syncRotationPool(context, rotationIds, prefs)
+        // Once the sharper copy is there, the soft one leaves the pool, or both would rotate.
+        withContext(Dispatchers.IO) {
+            val saved = prefs.allWallpapers.first()
+            val keep = saved.flatMapTo(HashSet()) { poolKeys(it.source, it.sourceId) }
+            val inUse = saved.poolFilesInUse()
+            val paired = RotatoPreferences(context).foldPairs.first().pairedPaths()
+            val pool = File(context.filesDir, "rotato_images").listFiles()?.toList().orEmpty()
+            matches.forEach { m ->
+                val old = pool.findPoolFile(m.entry.source, m.entry.sourceId) ?: return@forEach
+                val new = pool.findPoolFile("danbooru", m.postId)
+                if (new != null && new != old && old.nameWithoutExtension !in keep && old.name !in inUse && old.absolutePath !in paired) old.delete()
+            }
+        }
     }
 }

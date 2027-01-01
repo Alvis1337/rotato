@@ -74,8 +74,8 @@ interface CollectionsDao {
     @Query("SELECT * FROM entries WHERE id IN (:ids)")
     suspend fun entriesById(ids: List<String>): List<EntryRow>
 
-    @Query("SELECT COUNT(*) FROM entries WHERE listId = :listId AND (sourceId = :sourceId OR (:fullUrl != '' AND fullUrl = :fullUrl))")
-    suspend fun countMatching(listId: String, sourceId: String, fullUrl: String): Int
+    @Query("SELECT COUNT(*) FROM entries WHERE listId = :listId AND ((sourceId = :sourceId AND source = :source COLLATE NOCASE) OR (:fullUrl != '' AND fullUrl = :fullUrl))")
+    suspend fun countMatching(listId: String, source: String, sourceId: String, fullUrl: String): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntries(rows: List<EntryRow>)

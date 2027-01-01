@@ -22,6 +22,10 @@ object LiveWallpaper {
     internal const val KEY_VIDEO = "video"
     internal const val KEY_CROPS = "crops"
     internal const val KEY_STAMP = "stamp"
+    /** The published picture or video is NSFW. */
+    internal const val KEY_NSFW = "nsfw"
+    /** It must not be readable on the lock screen ("Keep NSFW off the lock screen"). */
+    internal const val KEY_LOCK_HIDE = "lock_hide"
     internal const val KEY_FADE_MS = "fade_ms"
     internal const val KEY_DRIFT = "drift"
     internal const val KEY_PARALLAX = "parallax"
@@ -56,9 +60,10 @@ object LiveWallpaper {
     /**
      * Shows [bitmap] (already fitted to the wallpaper canvas). [crops] maps screen sizes to the
      * part of the bitmap each should show (fold pairs); without them each screen is centre-cropped
-     * around the subject.
+     * around the subject. With [hideOnLock] it shows blurred past recognition while the phone is
+     * locked: a live wallpaper is on both screens, so it can't be set on the home screen alone.
      */
-    fun showBitmap(context: Context, bitmap: Bitmap, crops: Map<Point, Rect>? = null) {
+    fun showBitmap(context: Context, bitmap: Bitmap, crops: Map<Point, Rect>? = null, nsfw: Boolean = false, hideOnLock: Boolean = false) {
         val dir = File(context.filesDir, "live").apply { mkdirs() }
         val file = File(dir, "frame_${System.currentTimeMillis()}.jpg")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
@@ -67,13 +72,14 @@ object LiveWallpaper {
             ?.sortedByDescending { it.lastModified() }
             ?.drop(2)
             ?.forEach { it.delete() }
-        publish(context, file.absolutePath, video = false, crops = crops)
+        publish(context, file.absolutePath, video = false, crops = crops, nsfw = nsfw, hideOnLock = hideOnLock)
     }
 
     /** Plays [file] (a downloaded video) silently on a loop. */
-    fun showVideo(context: Context, file: File) = publish(context, file.absolutePath, video = true, crops = null)
+    fun showVideo(context: Context, file: File, nsfw: Boolean = false, hideOnLock: Boolean = false) =
+        publish(context, file.absolutePath, video = true, crops = null, nsfw = nsfw, hideOnLock = hideOnLock)
 
-    private fun publish(context: Context, path: String, video: Boolean, crops: Map<Point, Rect>?) {
+    private fun publish(context: Context, path: String, video: Boolean, crops: Map<Point, Rect>?, nsfw: Boolean, hideOnLock: Boolean) {
         val cropsJson = crops?.let { map ->
             JSONArray().also { arr ->
                 map.forEach { (p, r) ->
@@ -85,6 +91,8 @@ object LiveWallpaper {
             .putString(KEY_PATH, path)
             .putBoolean(KEY_VIDEO, video)
             .putString(KEY_CROPS, cropsJson)
+            .putBoolean(KEY_NSFW, nsfw)
+            .putBoolean(KEY_LOCK_HIDE, hideOnLock)
             .putLong(KEY_STAMP, System.currentTimeMillis())
             .apply()
     }

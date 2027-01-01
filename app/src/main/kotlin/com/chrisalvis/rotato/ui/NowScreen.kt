@@ -147,6 +147,7 @@ fun NowScreen(
     // Same instance HistoryScreen uses on this screen, so the strip and the full list agree.
     val historyVm: HistoryViewModel = viewModel()
     val history by historyVm.history.collectAsStateWithLifecycle()
+    val blurNsfw by historyVm.nsfwBlurEnabled.collectAsStateWithLifecycle()
     val nsfwHidden = LocalNsfwHidden.current
     val nsfwNames by viewModel.nsfwFileNames.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -175,7 +176,7 @@ fun NowScreen(
     val fromCollection = (nowLists.firstOrNull { it.useAsRotation }
         ?: nowLists.firstOrNull { !it.name.equals(FavoriteWallpaperReceiver.FAVORITES_LIST_NAME, ignoreCase = true) })?.name
     // The one on screen is shown above; the strip is what came before it.
-    val pastItems = remember(history, now) { history.filterNot { it == now } }
+    val pastItems = remember(history, now) { history.filterNot { it.timestamp == now?.timestamp && it.fullUrl == now?.fullUrl } }
 
     val onPrevious = { viewModel.automation(AutomationReceiver.ACTION_PREVIOUS) }
     val onNext = { viewModel.automation(AutomationReceiver.ACTION_NEXT) }
@@ -322,11 +323,11 @@ fun NowScreen(
                         queueTab == TAB_UP_NEXT && upcoming.isEmpty() ->
                             QueueHelp("What's queued is waiting its turn. Tap See all for why.")
                         queueTab == TAB_UP_NEXT ->
-                            ThumbStrip(models = upcoming, onClick = openSelectedList)
+                            ThumbStrip(models = upcoming.map { it to (blurNsfw && it.name in nsfwNames) }, onClick = openSelectedList)
                         pastItems.isEmpty() ->
                             QueueHelp("Wallpapers Rotato sets will show up here.")
                         else ->
-                            ThumbStrip(models = pastItems.take(10).map { it.thumbUrl.ifBlank { it.fullUrl } }, onClick = openSelectedList)
+                            ThumbStrip(models = pastItems.take(10).map { it.thumbUrl.ifBlank { it.fullUrl } to (blurNsfw && it.isNsfw) }, onClick = openSelectedList)
                     }
                 }
             }
@@ -706,24 +707,29 @@ private fun QueueHelp(text: String) {
     )
 }
 
-/** A row of small thumbnails; tapping any opens the full list. */
+/** A row of small thumbnails, each with whether to blur it; tapping any opens the full list. */
 @Composable
-private fun ThumbStrip(models: List<Any>, onClick: () -> Unit) {
+private fun ThumbStrip(models: List<Pair<Any, Boolean>>, onClick: () -> Unit) {
     LazyRow(
         contentPadding = PaddingValues(start = NowPad, end = NowPad, top = 8.dp, bottom = NowPad),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        itemsIndexed(models, key = { i, m -> "$i:$m" }) { _, model ->
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+        itemsIndexed(models, key = { i, m -> "$i:${m.first}" }) { _, (model, blurred) ->
+            Box(
                 modifier = Modifier
                     .size(width = 44.dp, height = 64.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(LocalContentColor.current.copy(alpha = 0.12f))
                     .clickable(onClick = onClick),
-            )
+            ) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().nsfwContentBlur(blurred, blurEnabled = true, revealed = false),
+                )
+                NsfwBlurLayer(blurred, blurEnabled = true, revealed = false, compact = true)
+            }
         }
     }
 }

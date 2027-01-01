@@ -49,7 +49,10 @@ object WatchSync {
         val prefs = RotatoPreferences(context)
         val file = currentWallpaperFile(context, prefs)
         val bitmap = file?.let(::decodeForWatch)
-        val isNsfw = file != null && file.name in prefs.nsfwFileNames.first()
+        val isNsfw = file != null && (file.name in prefs.nsfwFileNames.first() ||
+            // The live wallpaper's own copy has a name of its own, so it says itself.
+            (file.parentFile?.name == "live" && context.getSharedPreferences(LiveWallpaper.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(LiveWallpaper.KEY_NSFW, false)))
         // Same rule as the "wallpaper changed" notification: a watch face is on show to anyone.
         val blur = isNsfw && prefs.nsfwBlurEnabled.first()
 
