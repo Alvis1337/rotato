@@ -221,6 +221,7 @@ fun BrainrotScreen(
     val dataSaverActive by vm.dataSaverActive.collectAsStateWithLifecycle()
     val discoverHintSeen by vm.discoverHintSeen.collectAsStateWithLifecycle()
     val interestAlignEnabled by vm.interestAlignEnabled.collectAsStateWithLifecycle()
+    val hasMyTags by vm.hasMyTags.collectAsStateWithLifecycle()
     val interestProfiles by vm.interestProfiles.collectAsStateWithLifecycle()
     val viewMode by vm.viewMode.collectAsStateWithLifecycle()
     val searchCoverage by vm.searchCoverage.collectAsStateWithLifecycle()
@@ -557,7 +558,6 @@ fun BrainrotScreen(
                 onSetForYou = { vm.setForYouEnabled(it) },
                 onResetLearned = { vm.resetLearnedTaste() },
                 onSetUseMalFilter = { vm.setUseMalFilter(it) },
-                onSetInterestAlign = { vm.setInterestAlignEnabled(it) },
                 onToggleProfile = { vm.toggleDiscoverProfile(it) },
                 sourcesContent = sourcesRow,
                 compactGrid = viewMode == DiscoverViewMode.COMPACT,
@@ -876,6 +876,10 @@ fun BrainrotScreen(
                         onSelectPinned = { vm.setSearchQuery(it) },
                         onPinCurrent = { vm.pinCurrentSearch() },
                         onOpenFilters = { showSettings = true },
+                        myTags = interestAlignEnabled,
+                        onMyTags = { vm.setInterestAlignEnabled(it) },
+                        hasMyTags = hasMyTags,
+                        onOpenTaste = onNavigateToTaste,
                         coverage = searchCoverage.takeIf { searchQuery.isNotBlank() && it.isNotEmpty() }?.joinToString(" · ") { c ->
                             when {
                                 c.skipped != null -> "${c.name}: ${c.skipped}"
@@ -2421,7 +2425,6 @@ private fun DiscoverSettingsSheetContent(
     onSetForYou: (Boolean) -> Unit = {},
     onResetLearned: () -> Unit = {},
     onSetUseMalFilter: (Boolean) -> Unit,
-    onSetInterestAlign: (Boolean) -> Unit,
     onToggleProfile: (String) -> Unit,
     sourcesContent: @Composable () -> Unit = {},
     /** In a grid layout: whether it's the small-tile size. Null hides the switch. */
@@ -2524,21 +2527,9 @@ private fun DiscoverSettingsSheetContent(
             Switch(checked = filters.useMalFilter, onCheckedChange = onSetUseMalFilter)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text("Align with interests", style = MaterialTheme.typography.bodyMedium)
-                Text("Boost & filter by your Taste profiles", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-            }
-            Switch(checked = interestAlignEnabled, onCheckedChange = onSetInterestAlign)
-        }
-
         if (interestAlignEnabled && interestProfiles.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Active profiles", style = MaterialTheme.typography.labelMedium)
+                Text("Profiles for My tags", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     interestProfiles.forEach { profile ->
                         FilterChip(
@@ -2549,24 +2540,24 @@ private fun DiscoverSettingsSheetContent(
                     }
                 }
                 Text(
-                    if (interestProfiles.none { it.isActive }) "No profiles selected · using tag tiers"
-                    else "${interestProfiles.count { it.isActive }} profile(s) active",
+                    if (interestProfiles.none { it.isActive }) "None selected · searching your Love and Like tags"
+                    else "${interestProfiles.count { it.isActive }} selected · searching their tags",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline,
                 )
             }
         } else if (interestAlignEnabled) {
             Text(
-                "No profiles yet · using tag tiers. Create profiles in the Taste tab.",
+                "My tags searches your Love and Like tags. To search a set of tags instead, make a profile in Taste.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.outline,
             )
         }
 
         SettingsToggleRow(
-            title = "For you",
-            subtitle = "Order the feed by what you save, set and skip, favouring sharp images" +
-                if (isFoldable) " that fill both screens" else "",
+            title = "Learn what I like",
+            subtitle = "For you counts the tags on what you save, set and skip, and picks more like it. " +
+                "It's worked out on this phone, and For you never searches your sites for it. Off, For you is a general mix.",
             checked = forYouEnabled,
             onCheckedChange = onSetForYou,
         )

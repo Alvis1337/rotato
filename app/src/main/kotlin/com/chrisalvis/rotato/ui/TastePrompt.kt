@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chrisalvis.rotato.data.AppErrorLog
 import com.chrisalvis.rotato.data.LearnedTaste
+import com.chrisalvis.rotato.data.TasteStore
 import com.chrisalvis.rotato.data.RotatoPreferences
 import com.chrisalvis.rotato.data.TagTier
 import com.chrisalvis.rotato.data.TastePreferences
@@ -111,6 +112,7 @@ object TastePrompt {
                     picked,
                     if (q.liked) LearnedTaste.Signal.TOLD_LIKED else LearnedTaste.Signal.TOLD_DISLIKED,
                 )
+                TasteStore.tell(app, picked, q.liked, toNsfw)
                 val what = if (picked.size == 1) "\"${picked.first().replace('_', ' ')}\"" else "${picked.size} tags"
                 val taste = if (toNsfw) "NSFW" else "SFW"
                 val text = if (q.liked) "Added $what to your $taste likes" else "Added $what to your $taste dislikes"

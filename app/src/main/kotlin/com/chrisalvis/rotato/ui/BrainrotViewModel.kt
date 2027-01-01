@@ -30,7 +30,9 @@ import com.chrisalvis.rotato.data.MalRepository
 import com.chrisalvis.rotato.data.MinResolution
 import com.chrisalvis.rotato.data.RotatoPreferences
 import com.chrisalvis.rotato.data.TagTier
+import com.chrisalvis.rotato.data.TasteModel
 import com.chrisalvis.rotato.data.TastePreferences
+import com.chrisalvis.rotato.data.TasteStore
 import com.chrisalvis.rotato.data.WallpaperHistoryItem
 import com.chrisalvis.rotato.data.WallpaperTarget
 import com.chrisalvis.rotato.data.normalizeTag
@@ -60,6 +62,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -114,11 +117,18 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resetLearnedTaste() {
-        viewModelScope.launch { learnedTaste.reset() }
+        viewModelScope.launch {
+            learnedTaste.reset()
+            TasteStore.reset(getApplication())
+        }
     }
 
     private fun learn(wp: BrainrotWallpaper, signal: com.chrisalvis.rotato.data.LearnedTaste.Signal) {
-        viewModelScope.launch(Dispatchers.IO) { runCatching { learnedTaste.record(wp.tags, signal) } }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Daily Pick still reads these; the Discover feed goes by TasteStore.
+            runCatching { learnedTaste.record(wp.tags, signal) }
+            TasteStore.react(getApplication(), wp, like = signal.weight > 0)
+        }
     }
     private val malRepo = MalRepository(app)
     private val feedRepo = FeedRepository(File(app.filesDir, "rotato_images").also { it.mkdirs() })
@@ -308,6 +318,14 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     val interestAlignEnabled: StateFlow<Boolean> = prefs.interestAlignEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    /** Whether "My tags" has anything to search for. Null until it's known. */
+    val hasMyTags: StateFlow<Boolean?> =
+        combine(tastePrefs.sfwTagTiers, tastePrefs.nsfwTagTiers, tastePrefs.interestProfiles, prefs.nsfwMode) { sfw, nsfw, profiles, nsfwOn ->
+            val active = profiles.filter { it.isActive }
+            if (active.isNotEmpty()) active.any { it.includeTags.isNotEmpty() }
+            else (sfw.values + if (nsfwOn) nsfw.values else emptyList<TagTier>()).any { it == TagTier.LOVE || it == TagTier.LIKE }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     val interestProfiles: StateFlow<List<com.chrisalvis.rotato.data.InterestProfile>> = tastePrefs.interestProfiles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -459,6 +477,18 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     _selectedItem.update { sel -> sel?.takeUnless(blocklist::blocks) }
                 }
         }
+        // Tags marked Love or Like while "My tags" is on join from the next batch, without losing
+        // the place in the feed. Only the first tag, or losing the last, starts it over.
+        viewModelScope.launch {
+            combine(tastePrefs.sfwTagTiers, tastePrefs.nsfwTagTiers, tastePrefs.interestProfiles) { a, b, c -> Triple(a, b, c) }
+                .distinctUntilChanged().drop(1)
+                .collect { if (prefs.interestAlignEnabled.first()) currentDiscoverRequests = null }
+        }
+        viewModelScope.launch {
+            hasMyTags.filterNotNull().distinctUntilChanged().drop(1).collect {
+                if (prefs.interestAlignEnabled.first() && !_noSources.value) loadMore(reset = true)
+            }
+        }
         // Strict Never filtering turned on or off: the set of sources changes, so start over.
         viewModelScope.launch {
             prefs.strictNeverSources.distinctUntilChanged().drop(1).collect {
@@ -587,6 +617,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             val ctx = getApplication<Application>().applicationContext
             val nsfw = prefs.nsfwMode.first()
             val filters = withMalAnimeOnly(prefs.brainrotFilters.first())
+            // "My tags" searches the sites for the user's own tags. "For you" never does: it sends
+            // general searches and picks from what comes back by what TasteStore has counted here.
             val alignInterests = prefs.interestAlignEnabled.first()
             val sfwTierMap = if (alignInterests) tastePrefs.sfwTagTiers.first() else emptyMap()
             // NSFW tier tags only apply when NSFW mode is on
@@ -603,7 +635,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 combinedTierMap.filterValues { it == TagTier.DISLIKE }.keys.map(::normalizeTag).toSet()
             else emptySet()
             // The global blacklist, "Never" tags and blocked images always apply, whether or not
-            // "Align with interests" is on; active profiles' excludes are added on top.
+            // "My tags" is on; active profiles' excludes are added on top.
             val baseBlocklist = ContentBlocklist.load(ctx, nsfw)
             val blocklist = ContentBlocklist(baseBlocklist.tags + profileExcludes, baseBlocklist.urls, baseBlocklist.skipsUntaggedSources, baseBlocklist.keys)
             // Sites only take a few excludes, so which blocked tags they get is picked at random
@@ -613,11 +645,12 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             val explicitQuery = _searchQuery.value
             val batchSize = prefs.discoverBatchSize.first()
             val target = if (isInitial) batchSize * 2 else batchSize
+            val learns = !alignInterests && explicitQuery.isBlank() && learnedTaste.forYouEnabled.first()
 
             // Reuse stable queries for the session — MAL title shuffles / tier tag picks must not
             // change between loadMore calls or every scroll triggers cache misses + fresh fetches.
             val sourcesWithQueries = currentDiscoverRequests
-                ?: buildDiscoverRequests(nsfw, filters, explicitQuery, tierBoostTags, trackCoverage = true).also { currentDiscoverRequests = it }
+                ?: buildDiscoverRequests(nsfw, filters, explicitQuery, profileIncludes.ifEmpty { tierBoostTags }, trackCoverage = true).also { currentDiscoverRequests = it }
 
             // When a strict aspect-ratio filter is active most fetched items will be discarded
             // by the plugin-side matches() check. Fetch more candidates per call to compensate.
@@ -650,7 +683,10 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     async(Dispatchers.IO) {
                         val page = fetchPageForSource(source, q, excludes, request.effectiveNsfw, fetchFilters, fetchLimit, onFailed = { failed.incrementAndGet() })
                         Log.d("DiscoverFetch", "${source.pluginId} q=$q → ${page.size} items after filter (r${round+1})")
-                        if (page.isNotEmpty() && generation == feedGeneration) pageCache[ck] = ArrayDeque(page.shuffled())
+                        if (page.isNotEmpty() && generation == feedGeneration) {
+                            pageCache[ck] = ArrayDeque(page.shuffled())
+                            if (q == request.general) TasteStore.sent(ctx, page)
+                        }
                         if (generation == feedGeneration) {
                             val name = sourceLabel(source)
                             _searchCoverage.update { list -> list.map { if (it.name == name && it.skipped == null) it.copy(found = it.found + page.size, asked = true) else it } }
@@ -660,6 +696,25 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             }.awaitAll()
 
             // Step 2: drain from caches — purely in-memory, no network
+            val tastes = if (learns) TasteStore.tastes(ctx, nsfw) else emptyMap()
+            if (generation != feedGeneration) return@launch
+            // "For you" first takes the posts that fit from everything held, then fills up at random.
+            val room = target - newItems.size
+            val held0 = if (tastes.isEmpty() || round > 0) emptyList() else pageCache.values.flatten()
+            val picks = withContext(Dispatchers.Default) {
+                val open = held0.distinctBy { "${it.source}:${it.id}" }.filter { wp ->
+                    val key = "${wp.source}:${wp.id}"
+                    key !in seenKeys && key !in refreshAvoid && (nsfw || !wp.isNsfw) && !blocklist.blocks(wp)
+                }
+                TasteModel.pick(open.map { wp -> wp.tags.map(::normalizeTag) }, room, tastes).map { open[it] }
+            }
+            if (generation != feedGeneration) return@launch
+            picks.forEach { wp ->
+                if (!displayedKeys.add("${wp.source}:${wp.id}")) return@forEach
+                prefetchGridImage(ctx, wp)
+                newItems += wp
+            }
+            var passedOver = 0
             while (newItems.size < target) {
                 val wp = drainOne(sourcesWithQueries) ?: break  // null = all caches empty
                 val key = "${wp.source}:${wp.id}"
@@ -673,6 +728,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 // Not counted towards the skip limit: a page that's mostly been seen before must
                 // not stop the drain before the fresh posts further down it are reached.
                 if (key in refreshAvoid) { held.putIfAbsent(key, wp); continue }
+                // Most posts that fit the dislikes are passed over, up to a batch's worth.
+                if (passedOver < target && TasteModel.passOver(wp.tags.map(::normalizeTag), tastes)) { passedOver++; continue }
                 totalSkipped = 0
                 displayedKeys.add(key)
                 prefetchGridImage(ctx, wp)
@@ -736,12 +793,12 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 consecutiveEmptyFetches = 0
                 failedLoads = 0
                 val boostTags = profileIncludes.ifEmpty { tierBoostTags }
-                val forYouWeights = if (learnedTaste.forYouEnabled.first() && explicitQuery.isBlank())
-                    learnedTaste.weights.first() else null
-                val orderedItems = rankForFeed(newItems, boostTags, tierDemoteTags, forYouWeights)
+                val tastes = if (learns) TasteStore.tastes(ctx, nsfw) else emptyMap()
+                val orderedItems = rankForFeed(newItems, boostTags, tierDemoteTags, tastes, favourSharp = learns || alignInterests)
                 if (generation != feedGeneration) return@launch
                 _gridItems.update { it + orderedItems.notIn(it) }  // single batch update → one recomposition
                 _hasNewBatch.update { true }
+                if (tastes.values.any { it.pull > 0 }) topUp(sourcesWithQueries, fetchFilters, fetchLimit)
                 viewModelScope.launch(Dispatchers.IO) {
                     prefs.addSeenWallpaperKeys(newItems.map { "${it.source}:${it.id}" }.toSet())
                 }
@@ -752,9 +809,42 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var topUpJob: Job? = null
+
+    /**
+     * After a "For you" batch, fetches one more page of each site's general search, so the next
+     * batch has more to pick from. The search is the same one everybody's feed sends: what the user
+     * likes is never in it. Only post details come down; images load once a post is picked.
+     */
+    private fun topUp(requests: List<DiscoverRequest>, filters: BrainrotFilters, limit: Int) {
+        if (topUpJob?.isActive == true) return
+        val generation = feedGeneration
+        topUpJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            requests.forEach { request ->
+                val query = request.general ?: return@forEach
+                val manifest = pluginRepository.getManifest(request.source.pluginId) ?: return@forEach
+                // Nothing to pick by without tags, and Zerochan needs a request for every post.
+                if (!PluginExecutor.carriesTags(manifest) || manifest.protocol == Protocol.ZEROCHAN) return@forEach
+                launch {
+                    val page = withContext(Dispatchers.IO) {
+                        fetchPageForSource(request.source, query, emptyList(), request.effectiveNsfw, filters, limit)
+                    }
+                    if (page.isEmpty() || generation != feedGeneration) return@launch
+                    TasteStore.sent(ctx, page)
+                    if (generation != feedGeneration) return@launch
+                    val ck = cacheKey(request.source, query)
+                    val all = (pageCache[ck].orEmpty() + page.shuffled()).distinctBy { it.id }
+                        .filter { "${it.source}:${it.id}" !in displayedKeys }
+                    pageCache[ck] = ArrayDeque(all.takeLast(MAX_HELD))
+                }
+            }
+        }
+    }
+
     /**
      * Orders a batch so taste leads without fixing the order. Each item's taste score (loved or
-     * disliked tags, plus "For you" when on) is standardised across the batch and drawn against
+     * disliked tags in "My tags", what's been learned in "For you") is standardised across the batch and drawn against
      * Gumbel noise, which samples the order in proportion to exp(score): a strong match is likely
      * near the top, never guaranteed. Before, "For you" scores (up to about 20) were sorted with
      * under 1 point of jitter, so the same favourites came out in the same order every time.
@@ -763,7 +853,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         items: List<BrainrotWallpaper>,
         boostTags: Set<String>,
         demoteTags: Set<String>,
-        forYouWeights: Map<String, Float>?,
+        tastes: Map<String, TasteModel.Taste>,
+        favourSharp: Boolean,
     ): List<BrainrotWallpaper> {
         if (items.size < 2) return items
         val raw = items.map { wp ->
@@ -771,7 +862,9 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             var s = 0.0
             if (boostTags.isNotEmpty() && tags.any { it in boostTags }) s += 1.0
             if (demoteTags.isNotEmpty() && tags.any { it in demoteTags }) s -= 1.0
-            if (forYouWeights != null) s += com.chrisalvis.rotato.data.LearnedTaste.score(wp, forYouWeights, foldCanvasForRanking)
+            s += TasteModel.score(tags, tastes)
+            // No learned weights here: this is only the bonus for sharp images that fit the screen.
+            if (favourSharp) s += com.chrisalvis.rotato.data.LearnedTaste.score(wp, emptyMap(), foldCanvasForRanking)
             s
         }
         val mean = raw.average()
@@ -794,21 +887,15 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun cacheKey(source: LocalSource, query: String) = "${source.pluginId}:${source.instanceId}:$query"
 
-    private fun queriesFor(source: LocalSource, explicitQuery: String, malTitles: List<String>, tierBoostTags: Set<String> = emptySet()): List<String> = when {
+    private fun queriesFor(source: LocalSource, explicitQuery: String, malTitles: List<String>, myTags: Set<String> = emptySet()): List<String> = when {
         // Commas mean "any of": each part is its own search and the results are mixed together.
         // Spaces inside a part still mean "all of", as on the sites themselves.
         explicitQuery.isNotBlank() -> explicitQuery.split(',', '|').map { it.trim() }.filter { it.isNotBlank() }.distinct().ifEmpty { listOf(explicitQuery) }
         source.tags.isNotBlank() -> listOf(source.tags)
-        // Tier boost tags drive preferred queries; MAL titles (if available) or a general ""
-        // query fill the rest so the feed isn't exclusively restricted to tier tags. The reorder
-        // step surfaces tier-matched content to the top of each batch.
-        tierBoostTags.isNotEmpty() -> {
-            val filler = if (malTitles.isNotEmpty())
-                malTitles.shuffled().take(2).map { normalizeBooruQuery(it) }
-            else
-                listOf("")
-            (tierBoostTags.toList().shuffled().take(3) + filler).distinct()
-        }
+        // "My tags": the user asked for these, so nothing general is mixed in. MAL shows still
+        // are when that filter is on.
+        myTags.isNotEmpty() ->
+            (myTags.toList().shuffled().take(5) + malTitles.shuffled().take(2).map { normalizeBooruQuery(it) }).distinct()
         // MAL titles drive preferred queries; "" fills the rest so the feed doesn't run dry
         // if the session's random MAL draw lands on niche titles with few booru images.
         malTitles.isNotEmpty() -> (malTitles.shuffled().take(5).map { normalizeBooruQuery(it) } + listOf("")).distinct()
@@ -819,13 +906,15 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         val source: LocalSource,
         val queries: List<String>,
         val effectiveNsfw: Boolean,
+        /** The one of [queries] that says nothing about the user's likes; null when they all do. */
+        val general: String?,
     )
 
     private suspend fun buildDiscoverRequests(
         nsfw: Boolean,
         filters: BrainrotFilters,
         explicitQuery: String,
-        tierBoostTags: Set<String> = emptySet(),
+        myTags: Set<String> = emptySet(),
         trackCoverage: Boolean = false,
     ): List<DiscoverRequest> {
         // MAL shows are searched by the series tag sites use, worked out from their English,
@@ -873,7 +962,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // The site's tag limit applies to what was searched; the "video" tag added below
                 // for videos-only mode used to push a two-tag search over it and drop the site.
-                val searched = queriesFor(source, explicitQuery, malTitles, tierBoostTags).let { qs ->
+                val searched = queriesFor(source, explicitQuery, malTitles, myTags).let { qs ->
                     // Over the limit, search the first tags the site allows rather than leaving it out.
                     if (manifest.maxTagCount == Int.MAX_VALUE) qs
                     else qs.map { q -> q.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.take(manifest.maxTagCount).joinToString(" ") }.distinct()
@@ -885,6 +974,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     source = source,
                     queries = queries,
                     effectiveNsfw = effectiveNsfw,
+                    // queriesFor puts the general search (or the source's own tags) last.
+                    general = queries.last().takeIf { explicitQuery.isBlank() && myTags.isEmpty() },
                 )
             }
             .also { requests ->
@@ -899,6 +990,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** How hard taste pulls a batch's order: one standard deviation above average ≈ e times as likely to lead. */
         const val TASTE_PULL = 1.0
+        /** Posts kept per search for "For you" to pick from; the oldest go first. */
+        const val MAX_HELD = 300
         const val STRICT_SKIP_REASON = "can't be checked for Never tags"
         /** MAL shows drawn per feed session; each source searches up to 5 of them. */
         const val MAL_DRAW = 10

@@ -65,6 +65,7 @@ object FirstRunTour {
 
     internal fun tipsFor(context: Context, route: String?): List<String> = when (route) {
         "discover" -> buildList {
+            add("For you learns from what you save and skip, on your phone only. My tags searches your sites for the tags you marked Love or Like.")
             add("Tap any image to open it. Save, Set, Share and Skip sit in the dock at the bottom.")
             add("Swipe up on an open image to see its tags, size and where it came from.")
             add("Skipped one by accident? Tap Undo and it comes back where it was.")

@@ -34,8 +34,6 @@ import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,10 +58,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.chrisalvis.rotato.data.BrainrotFilters
 import com.chrisalvis.rotato.data.BrainrotWallpaper
 import com.chrisalvis.rotato.data.MediaType
-import com.chrisalvis.rotato.data.MinResolution
 
 /**
  * How Discover lays out results: always a grid, at the regular size or Compact (small tiles,
@@ -83,53 +79,24 @@ enum class DiscoverViewMode(val key: String, val label: String) {
 }
 
 /**
- * Filters as chips under Discover's title, so the common ones are one tap instead of a sheet.
- * "More" still opens the full sheet (aspect ratio, profiles, MAL).
+ * Discover's two feeds. "For you" learns from what's saved and skipped, and keeps that on the
+ * phone; "My tags" asks the sites for the tags the user marked Love or Like.
  */
 @Composable
-internal fun DiscoverFilterBar(
-    filters: BrainrotFilters,
-    nsfwMode: Boolean,
-    nsfwHidden: Boolean,
-    isFoldable: Boolean,
-    forYou: Boolean,
-    interests: Boolean,
-    onNsfw: (Boolean) -> Unit,
-    onVideos: (Boolean) -> Unit,
-    onFoldFriendly: (Boolean) -> Unit,
-    onMinResolution: (MinResolution) -> Unit,
-    onForYou: (Boolean) -> Unit,
-    onInterests: (Boolean) -> Unit,
-    onMore: () -> Unit,
-    onTaste: () -> Unit,
-) {
-    var sizeOpen by remember { mutableStateOf(false) }
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (!nsfwHidden) item { FilterChip(selected = nsfwMode, onClick = { onNsfw(!nsfwMode) }, label = { Text("NSFW") }) }
-        item { FilterChip(selected = filters.videoOnly, onClick = { onVideos(!filters.videoOnly) }, label = { Text("Videos") }) }
-        if (isFoldable) item { FilterChip(selected = filters.isFoldFriendly, onClick = { onFoldFriendly(!filters.isFoldFriendly) }, label = { Text("Fold-friendly") }) }
-        item {
-            Box {
-                FilterChip(
-                    selected = filters.minResolution != MinResolution.ANY,
-                    onClick = { sizeOpen = true },
-                    label = { Text(if (filters.minResolution == MinResolution.ANY) "Any size" else filters.minResolution.label.substringBefore(" (").trim()) },
-                )
-                DropdownMenu(expanded = sizeOpen, onDismissRequest = { sizeOpen = false }) {
-                    MinResolution.entries.forEach { r ->
-                        DropdownMenuItem(text = { Text(r.label) }, onClick = { sizeOpen = false; onMinResolution(r) })
-                    }
-                }
-            }
+internal fun DiscoverModeSwitch(myTags: Boolean, onMyTags: (Boolean) -> Unit, hasMyTags: Boolean?, onOpenTaste: () -> Unit) {
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = !myTags, onClick = { if (myTags) onMyTags(false) }, label = { Text("For you") })
+            FilterChip(selected = myTags, onClick = { if (!myTags) onMyTags(true) }, label = { Text("My tags") })
+            if (myTags) AssistChip(onClick = onOpenTaste, label = { Text("Edit tags") })
         }
-        item { FilterChip(selected = forYou, onClick = { onForYou(!forYou) }, label = { Text("For you") }) }
-        item { FilterChip(selected = interests, onClick = { onInterests(!interests) }, label = { Text("My interests") }) }
-        item { AssistChip(onClick = onTaste, label = { Text("Taste") }) }
-        item { AssistChip(onClick = onMore, label = { Text("More filters") }) }
+        if (myTags) Text(
+            if (hasMyTags == false) "No tags to search for yet, so this is a general mix. Mark some Love or Like."
+            else "Searching for tags you picked. Your sites can see these searches.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
     }
 }
 
