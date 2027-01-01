@@ -221,6 +221,7 @@ fun BrainrotScreen(
     val dataSaverActive by vm.dataSaverActive.collectAsStateWithLifecycle()
     val discoverHintSeen by vm.discoverHintSeen.collectAsStateWithLifecycle()
     val interestAlignEnabled by vm.interestAlignEnabled.collectAsStateWithLifecycle()
+    val likedKeys by vm.likedKeys.collectAsStateWithLifecycle()
     val hasMyTags by vm.hasMyTags.collectAsStateWithLifecycle()
     val interestProfiles by vm.interestProfiles.collectAsStateWithLifecycle()
     val viewMode by vm.viewMode.collectAsStateWithLifecycle()
@@ -1149,6 +1150,8 @@ fun BrainrotScreen(
                             isDownloadingFn = { downloadingIds.contains("${it.source}:${it.id}") },
                             isSavingToGalleryFn = { downloadingIds.contains("gallery:${it.source}:${it.id}") },
                             onSkip = { w -> vm.skip(w, closeViewer = false) },
+                            likedKeys = likedKeys,
+                            onToggleLike = { vm.toggleLike(it) },
                             onUndoSkip = { vm.undo() },
                             onAddToList = { w, list -> onAddToList(w, list) },
                             onDownloadToRotation = { w -> vm.downloadToRotation(w) },
@@ -1598,6 +1601,8 @@ private fun WallpaperDetailOverlay(
     isDownloadingFn: (BrainrotWallpaper) -> Boolean,
     isSavingToGalleryFn: (BrainrotWallpaper) -> Boolean,
     onSkip: (BrainrotWallpaper) -> Unit,
+    likedKeys: Set<String>,
+    onToggleLike: (BrainrotWallpaper) -> Unit,
     onUndoSkip: () -> BrainrotWallpaper?,
     onAddToList: (BrainrotWallpaper, LocalList?) -> Unit,
     onDownloadToRotation: (BrainrotWallpaper) -> Unit,
@@ -2022,19 +2027,27 @@ private fun WallpaperDetailOverlay(
                 )
             }
         }
-        // The five main actions, labelled, in the bottom bar. Library and fold pair live in the
-        // details sheet.
-        val viewerActions = listOfNotNull(
-            // Videos can be set too: they play through Rotato's live wallpaper.
-            ViewerAction(Icons.Outlined.Wallpaper, "Set", onClick = { onSetWallpaper(wallpaper) }, primary = true),
+        val liked = "${wallpaper.source}:${wallpaper.id}" in likedKeys
+        // Likes work by tags, so there's nothing to learn from a picture without any.
+        val canLike = wallpaper.tags.any { it.isNotBlank() }
+        val onLikeCurrent: () -> Unit = {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            onToggleLike(wallpaper)
+        }
+        // The five main actions, labelled, in the bottom bar: the two that teach the feed side by
+        // side, then the ones that do something with the picture. Try it on, Library and fold pair
+        // live in the details sheet.
+        val viewerActions = listOf(
+            ViewerAction(Icons.Default.ThumbDown, "Not for me", onClick = onSkipCurrent),
+            ViewerAction(Icons.Default.ThumbUp, if (liked) "Liked" else "Like", onClick = onLikeCurrent, active = liked, enabled = canLike),
             ViewerAction(
                 if (saved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                 if (saved) "Saved" else "Save",
                 onClick = onSaveClick,
                 active = saved,
             ),
-            if (!wallpaper.isVideo) ViewerAction(Icons.Default.Smartphone, "Try it on", onClick = { showTryOn = true }) else null,
-            ViewerAction(Icons.Default.ThumbDown, "Not for me", onClick = onSkipCurrent),
+            // Videos can be set too: they play through Rotato's live wallpaper.
+            ViewerAction(Icons.Outlined.Wallpaper, "Set", onClick = { onSetWallpaper(wallpaper) }, primary = true),
             ViewerAction(Icons.Default.Share, "Share", onClick = shareWallpaper),
         )
         val (resW, resH) = remember(wallpaper.resolution) {
@@ -2071,7 +2084,6 @@ private fun WallpaperDetailOverlay(
                     slidePlaying = true
                     chromeVisible = true
                 },
-                onLike = if (wallpaper.tags.any { it.isNotBlank() }) ({ TastePrompt.askLiked(wallpaper.tags, wallpaper.isNsfw) }) else null,
             )
         }
 
@@ -2166,6 +2178,8 @@ private fun WallpaperDetailOverlay(
                     onTogglePlay = { slidePlaying = !slidePlaying },
                     onSave = onSaveClick,
                     onSkip = onSkipCurrent,
+                    liked = liked,
+                    onLike = onLikeCurrent.takeIf { canLike },
                     onSet = { onSetWallpaper(wallpaper) },
                     onSettings = { showSlideSettings = true },
                     onExit = { slideshow = false; chromeVisible = true; chromeHiddenByTap = false },

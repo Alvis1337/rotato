@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +68,9 @@ internal fun SlideshowControls(
     onTogglePlay: () -> Unit,
     onSave: () -> Unit,
     onSkip: () -> Unit,
+    liked: Boolean,
+    /** Null for a picture with no tags to learn from. */
+    onLike: (() -> Unit)?,
     onSet: () -> Unit,
     onSettings: () -> Unit,
     onExit: () -> Unit,
@@ -90,6 +94,7 @@ internal fun SlideshowControls(
             SlideButton(if (saved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, if (saved) "Saved" else "Save", onSave)
         }
         if (ViewerSettings.ACTION_SKIP in settings.slideshowActions) {
+            if (onLike != null) SlideButton(Icons.Default.ThumbUp, if (liked) "Liked" else "Like", onLike, active = liked)
             SlideButton(Icons.Default.ThumbDown, "Not for me", onSkip)
         }
         Row(
@@ -122,16 +127,16 @@ internal fun SlideshowControls(
 }
 
 @Composable
-private fun SlideButton(icon: ImageVector, label: String, onClick: () -> Unit, size: Dp = 52.dp) {
+private fun SlideButton(icon: ImageVector, label: String, onClick: () -> Unit, size: Dp = 52.dp, active: Boolean = false) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(SlideGlass)
+            .background(if (active) MaterialTheme.colorScheme.primary else SlideGlass)
             .clickable(onClickLabel = label, onClick = onClick),
     ) {
-        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(size * 0.46f))
+        Icon(icon, contentDescription = label, tint = if (active) MaterialTheme.colorScheme.onPrimary else Color.White, modifier = Modifier.size(size * 0.46f))
     }
 }
 
@@ -185,7 +190,7 @@ internal fun SlideshowSettingsSheet(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         ViewerSettings.ACTION_SAVE to "Save",
-                        ViewerSettings.ACTION_SKIP to "Not for me",
+                        ViewerSettings.ACTION_SKIP to "Like and Not for me",
                         ViewerSettings.ACTION_SET to "Set wallpaper",
                     ).forEach { (key, label) ->
                         val on = key in settings.slideshowActions

@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material3.Icon
@@ -62,8 +61,6 @@ internal fun ViewerTopBar(
     modifier: Modifier = Modifier,
     /** Shows a slideshow button beside details when set. */
     onSlideshow: (() -> Unit)? = null,
-    /** Shows a heart that asks what's good about the picture when set. */
-    onLike: (() -> Unit)? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -85,10 +82,6 @@ internal fun ViewerTopBar(
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
-        }
-        if (onLike != null) {
-            GlassIconButton(Icons.Default.FavoriteBorder, "What I like about this", onLike)
-            Spacer(Modifier.width(8.dp))
         }
         if (onSlideshow != null) {
             GlassIconButton(Icons.Outlined.Slideshow, "Slideshow", onSlideshow)

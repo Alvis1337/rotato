@@ -60,7 +60,7 @@ object TastePrompt {
         val isNsfw: Boolean,
         /** Several pictures saved together. */
         val several: Boolean,
-        /** Came up by itself after a save or a hide, rather than from the heart button. */
+        /** Came up by itself after a save or a hide, rather than asked for. */
         val auto: Boolean,
     )
 
@@ -81,7 +81,7 @@ object TastePrompt {
         if (autoEnabled) show(liked, tags, isNsfw, several, auto = true)
     }
 
-    /** The heart button: always asks. */
+    /** Asked for from a picture's details: always asks. */
     fun askLiked(tags: List<String>, isNsfw: Boolean) = show(true, tags, isNsfw, several = false, auto = false)
 
     private fun show(liked: Boolean, tags: List<String>, isNsfw: Boolean, several: Boolean, auto: Boolean) {
@@ -182,6 +182,10 @@ fun TastePromptHost() {
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (q.liked) Text(
+                    "For you will show more of what you tick, and My tags can search for it.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 if (canPickTaste) {
                     Column {
                         Text("Add to", style = MaterialTheme.typography.labelMedium)

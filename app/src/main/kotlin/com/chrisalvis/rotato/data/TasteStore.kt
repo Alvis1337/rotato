@@ -2,6 +2,9 @@ package com.chrisalvis.rotato.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +25,14 @@ object TasteStore {
     private var nsfw = TasteModel()
     private var loaded = false
 
+    private val _likedKeys = MutableStateFlow<Set<String>>(emptySet())
+    /** "source:id" of pictures counted as liked, including saved ones. Filled by the first use. */
+    val likedKeys: StateFlow<Set<String>> = _likedKeys.asStateFlow()
+
+    private fun refreshLiked() {
+        _likedKeys.value = (sfw.likedKeys() + nsfw.likedKeys()).toSet()
+    }
+
     private fun model(isNsfw: Boolean) = if (isNsfw) nsfw else sfw
 
     private fun tagsOf(tags: List<String>): Set<String> =
@@ -39,7 +50,16 @@ object TasteStore {
     }
 
     suspend fun react(context: Context, wp: BrainrotWallpaper, like: Boolean) {
-        if (learning(context)) use(context) { model(wp.isNsfw).react("${wp.source}:${wp.id}", tagsOf(wp.tags), like) }
+        if (learning(context)) use(context) {
+            model(wp.isNsfw).react("${wp.source}:${wp.id}", tagsOf(wp.tags), like)
+            if (like) refreshLiked()
+        }
+    }
+
+    /** Takes back what [react] counted. Works with learning off too. */
+    suspend fun takeBack(context: Context, wp: BrainrotWallpaper, like: Boolean) = use(context) {
+        model(wp.isNsfw).takeBack("${wp.source}:${wp.id}", tagsOf(wp.tags), like)
+        if (like) refreshLiked()
     }
 
     suspend fun tell(context: Context, tags: List<String>, like: Boolean, isNsfw: Boolean) {
@@ -47,11 +67,12 @@ object TasteStore {
     }
 
     /** The "Learn what I like" switch: off, nothing new is counted. */
-    private suspend fun learning(context: Context): Boolean = LearnedTaste(context).forYouEnabled.first()
+    suspend fun learning(context: Context): Boolean = LearnedTaste(context).forYouEnabled.first()
 
     suspend fun reset(context: Context) = use(context) {
         sfw.clear()
         nsfw.clear()
+        refreshLiked()
     }
 
     private suspend fun <T> use(context: Context, save: Boolean = true, block: () -> T): T = withContext(Dispatchers.Default) {
@@ -79,6 +100,7 @@ object TasteStore {
             }
         }
         loaded = true
+        refreshLiked()
         return saved == null
     }
 

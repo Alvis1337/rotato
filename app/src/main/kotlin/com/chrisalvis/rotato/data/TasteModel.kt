@@ -74,6 +74,21 @@ class TasteModel {
         cache = null
     }
 
+    /** Takes back a like or dislike. Does nothing if it was never counted. */
+    fun takeBack(key: String, tags: Collection<String>, like: Boolean) {
+        if (!counted.remove((if (like) "+" else "-") + key)) return
+        val counts = if (like) likedTags else dislikedTags
+        if (like) liked = (liked - 1f).coerceAtLeast(0f) else disliked = (disliked - 1f).coerceAtLeast(0f)
+        tags.forEach { tag ->
+            val left = (counts[tag] ?: return@forEach) - 1f
+            if (left > 0f) counts[tag] = left else counts.remove(tag)
+        }
+        cache = null
+    }
+
+    /** "source:id" of the pictures counted as liked. */
+    fun likedKeys(): List<String> = counted.filter { it.startsWith("+") }.map { it.drop(1) }
+
     private fun HashMap<String, Float>.halve() {
         entries.forEach { it.setValue(it.value / 2) }
         entries.removeAll { it.value < 0.5f }

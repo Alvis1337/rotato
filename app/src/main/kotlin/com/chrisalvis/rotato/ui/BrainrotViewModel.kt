@@ -477,6 +477,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                     _selectedItem.update { sel -> sel?.takeUnless(blocklist::blocks) }
                 }
         }
+        // Reads the saved likes, so pictures already liked show it whichever feed is on.
+        viewModelScope.launch { TasteStore.tastes(getApplication(), isNsfw = false) }
         // Tags marked Love or Like while "My tags" is on join from the next batch, without losing
         // the place in the feed. Only the first tag, or losing the last, starts it over.
         viewModelScope.launch {
@@ -1148,6 +1150,29 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         if (idx > 0) _selectedItem.update { items[idx - 1] }
     }
 
+    /** "source:id" of pictures that count as liked, saved ones included. */
+    val likedKeys: StateFlow<Set<String>> = TasteStore.likedKeys
+
+    /**
+     * The Like button: counts the picture's tags for "For you" and asks which ones mattered.
+     * Nothing is saved. Tapped again, the like is taken back.
+     */
+    fun toggleLike(wp: BrainrotWallpaper) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            if ("${wp.source}:${wp.id}" in likedKeys.value) {
+                TasteStore.takeBack(app, wp, like = true)
+                return@launch
+            }
+            if (TasteStore.learning(app)) {
+                TasteStore.react(app, wp, like = true)
+                TastePrompt.askAfter(liked = true, wp.tags, wp.isNsfw)
+            } else {
+                Toast.makeText(app, "Turn on \"Learn what I like\" in Filters to use likes", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     /** [closeViewer] false keeps the viewer open, which then lands on the next image. */
     fun skip(wp: BrainrotWallpaper, closeViewer: Boolean = true) {
         learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.SKIPPED)
@@ -1203,6 +1228,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             if (items.any { it.source == wp.source && it.id == wp.id }) items
             else items.toMutableList().apply { add(at.coerceIn(0, size), wp) }
         }
+        viewModelScope.launch { TasteStore.takeBack(getApplication(), wp, like = false) }
         return wp
     }
 
@@ -1241,8 +1267,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [listNameHint] names a collection created a moment ago, before [lists] has caught up. */
     fun addToList(listId: String, wp: BrainrotWallpaper, leaveGrid: Boolean = true, listNameHint: String? = null, askWhy: Boolean = true) {
-        // Adding it to a second collection doesn't ask again.
-        val firstSave = savedListIds.value["${wp.source}:${wp.id}"].isNullOrEmpty()
+        // Adding it to a second collection, or saving one that was just liked, doesn't ask again.
+        val firstSave = savedListIds.value["${wp.source}:${wp.id}"].isNullOrEmpty() && "${wp.source}:${wp.id}" !in likedKeys.value
         learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.SAVED)
         _selectedListId.update { listId }
         if (leaveGrid) removeFromGrid(wp)

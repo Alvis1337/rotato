@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.material.icons.filled.CheckBox
@@ -2613,7 +2614,6 @@ private fun WallpaperUrlPreviewDialog(
                         position = if (wallpapers.size > 1) "${pagerState.currentPage + 1} of ${wallpapers.size}" else null,
                         onBack = { onDismiss(currentWallpaper) },
                         onDetails = { showDetails = true },
-                        onLike = if (wp.tags.any { it.isNotBlank() }) ({ TastePrompt.askLiked(wp.tags, wp.isNsfw) }) else null,
                     )
                 }
 
@@ -2780,6 +2780,9 @@ private fun CollectionImageSheet(
             }
 
             if (wallpaper.tags.isNotEmpty()) {
+                DetailsGroup {
+                    DetailsRow(Icons.Default.ThumbUp, "Pick what you like about it", { onDismiss(); TastePrompt.askLiked(wallpaper.tags, wallpaper.isNsfw) }, divider = false)
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box {
                         DetailsLabel("Tags · tap to find more, hold for more")
