@@ -142,34 +142,26 @@ object VideoCache {
 }
 
 /**
- * Warms the video cache with the start of upcoming feed videos, so swiping to one starts
- * playing from disk instead of waiting on the network.
+ * How every remote video is read, whether playing or preloading: through [VideoCache], with the
+ * Referer its site wants. ExoPlayer doesn't use the app's HTTP stack, so the Never-tag gate is
+ * applied here too: a blocked post's video is never requested from its site.
  */
-object VideoPrefetch {
-    private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-
-    suspend fun warm(context: android.content.Context, url: String, bytes: Long = 3L * 1024 * 1024) {
-        if (url.isBlank() || url.startsWith("file:") || url.startsWith("/") || !inFlight.add(url)) return
-        try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val http = DefaultHttpDataSource.Factory().apply {
-                    refererFor(url)?.let { referer -> setDefaultRequestProperties(mapOf("Referer" to referer)) }
-                }
-                val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
-                    .setCache(VideoCache.get(context))
-                    .setUpstreamDataSourceFactory(http)
-                    .createDataSource()
-                val spec = androidx.media3.datasource.DataSpec.Builder()
-                    .setUri(android.net.Uri.parse(url))
-                    .setLength(bytes)
-                    .build()
-                // Short clips end before the byte budget; whatever was read stays cached.
-                runCatching { androidx.media3.datasource.cache.CacheWriter(source, spec, null, null).cache() }
-            }
-        } finally {
-            inFlight.remove(url)
-        }
+internal fun videoDataSourceFactory(
+    context: android.content.Context,
+    url: String,
+): androidx.media3.datasource.cache.CacheDataSource.Factory {
+    val http = DefaultHttpDataSource.Factory().apply {
+        refererFor(url)?.let { referer -> setDefaultRequestProperties(mapOf("Referer" to referer)) }
     }
+    val gated = androidx.media3.datasource.ResolvingDataSource.Factory(http) { spec ->
+        if (com.chrisalvis.rotato.data.BlockedImageGate.refuses(spec.uri.toString())) {
+            throw java.io.IOException("Blocked by a Never tag")
+        }
+        spec
+    }
+    return androidx.media3.datasource.cache.CacheDataSource.Factory()
+        .setCache(VideoCache.get(context))
+        .setUpstreamDataSourceFactory(gated)
 }
 
 /**
@@ -305,21 +297,28 @@ fun VideoPlayerView(
         }
     }
     val exoPlayer = remember(url, attempt) {
-        val httpFactory = DefaultHttpDataSource.Factory().apply {
-            refererFor(url)?.let { referer -> setDefaultRequestProperties(mapOf("Referer" to referer)) }
-        }
         // Library videos are files already on the phone: play them directly, not through the cache.
         val isLocal = url.startsWith("file:") || url.startsWith("content:") || url.startsWith("/")
         val dataSourceFactory: androidx.media3.datasource.DataSource.Factory = if (isLocal) {
             androidx.media3.datasource.DefaultDataSource.Factory(context)
-        } else androidx.media3.datasource.cache.CacheDataSource.Factory()
-            .setCache(VideoCache.get(context))
-            .setUpstreamDataSourceFactory(httpFactory)
+        } else videoDataSourceFactory(context, url)
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         // If a decoder refuses to start, try the next one instead of failing playback outright.
         val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(
+                // A preloaded video starts once a second is ready rather than the default 2.5: the
+                // preloaded part of a 4K clip can be shorter than that, and would wait anyway.
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                        androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                        if (VideoPrefetch.isWarmed(url)) 1_000 else androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                        androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                    )
+                    .build()
+            )
             .build()
             .apply {
                 if (com.chrisalvis.rotato.BuildConfig.DEBUG) addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger())
@@ -355,6 +354,7 @@ fun VideoPlayerView(
     LaunchedEffect(exoPlayer) {
         // Full screen: give the grid previews a couple of frames to release their decoders first.
         if (fullscreen) repeat(2) { withFrameNanos { } }
+        VideoPrefetch.handOver(url)
         exoPlayer.prepare()
     }
     var isPlaying by remember(exoPlayer) { mutableStateOf(true) }

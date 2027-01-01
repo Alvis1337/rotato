@@ -1678,20 +1678,14 @@ private fun WallpaperDetailOverlay(
         if (!loadingMore && !endReached && pagerState.currentPage >= items.size - 5) onLoadMore()
     }
 
-    // The pager already composes one page either side; warm the disk cache two ahead as well so
-    // a quick run of swipes lands on images that are ready rather than on loading states.
-    LaunchedEffect(pagerState.currentPage, items) {
-        val loader = coil.Coil.imageLoader(context)
-        listOf(pagerState.currentPage + 2).forEach { i ->
-            val next = items.getOrNull(i) ?: return@forEach
-            if (next.isVideo) return@forEach
-            val url = next.sampleUrl.takeIf { it.isNotBlank() && !MediaType.isVideoUrl(it) } ?: next.fullUrl.ifBlank { next.thumbUrl }
-            loader.enqueue(
-                coil.request.ImageRequest.Builder(context)
-                    .data(url)
-                    .diskCacheKey(url)
-                    .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                    .build()
+    PreloadAhead(pagerState.currentPage, items.size) { i ->
+        items.getOrNull(i)?.let { next ->
+            if (next.isVideo) PreloadPage(
+                next.thumbUrl.ifBlank { next.sampleUrl }.takeUnless { it.isBlank() || MediaType.isVideoUrl(it) },
+                next.fullUrl.ifBlank { next.thumbUrl },
+            ) else PreloadPage(
+                next.sampleUrl.takeIf { it.isNotBlank() && !MediaType.isVideoUrl(it) } ?: next.fullUrl.ifBlank { next.thumbUrl },
+                null,
             )
         }
     }

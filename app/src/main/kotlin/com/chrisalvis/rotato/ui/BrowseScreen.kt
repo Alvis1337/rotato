@@ -2371,6 +2371,15 @@ private fun WallpaperUrlPreviewDialog(
     val currentWallpaper by remember(wallpapers, pagerState) {
         derivedStateOf { wallpapers.getOrNull(pagerState.currentPage) ?: wallpapers.getOrNull(initialPage) }
     }
+    PreloadAhead(pagerState.currentPage, wallpapers.size, pictureReach = 2) { i ->
+        wallpapers.getOrNull(i)?.let { next ->
+            val url = next.fullUrl.ifBlank { next.sampleUrl.ifBlank { next.thumbUrl } }
+            if (next.isVideo) PreloadPage(
+                next.thumbUrl.ifBlank { next.sampleUrl }.takeUnless { it.isBlank() || com.chrisalvis.rotato.data.MediaType.isVideoUrl(it) },
+                url,
+            ) else PreloadPage(url, null)
+        }
+    }
     val zoom = remember { ZoomState() }
     val zoomed = zoom.zoomed
     var chromeVisible by remember { mutableStateOf(true) }

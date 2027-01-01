@@ -64,7 +64,6 @@ import com.chrisalvis.rotato.data.BrainrotFilters
 import com.chrisalvis.rotato.data.BrainrotWallpaper
 import com.chrisalvis.rotato.data.MediaType
 import com.chrisalvis.rotato.data.MinResolution
-import kotlinx.coroutines.launch
 
 /**
  * How Discover lays out results: always a grid, at the regular size or Compact (small tiles,
@@ -209,11 +208,8 @@ internal fun DiscoverFeed(
     val context = androidx.compose.ui.platform.LocalContext.current
     val pager = rememberPagerState(initialPage = startPage.coerceIn(0, (items.size - 1).coerceAtLeast(0))) { items.size }
     LoadAhead({ pager.currentPage }, items.size, 4, loadingMore, endReached, onLoadMore)
-    // Load the start of the next two videos while this one plays, so a swipe starts instantly.
-    LaunchedEffect(pager.currentPage, items.size) {
-        (1..2).mapNotNull { items.getOrNull(pager.currentPage + it) }.filter { it.isVideo }.forEach { next ->
-            launch { VideoPrefetch.warm(context, next.fullUrl.ifBlank { next.sampleUrl }) }
-        }
+    PreloadAhead(pager.currentPage, items.size, active) { i ->
+        items.getOrNull(i)?.let { PreloadPage(it.reelStill, if (it.isVideo) it.fullUrl.ifBlank { it.sampleUrl } else null) }
     }
     // Time spent on each page is a quiet taste signal (lingering vs flicking past).
     val currentItem = items.getOrNull(pager.currentPage)
@@ -366,6 +362,11 @@ private fun ReelAction(icon: androidx.compose.ui.graphics.vector.ImageVector, la
     }
 }
 
+/** The picture a feed page shows: the post's own, or a video's poster when it has one. */
+private val BrainrotWallpaper.reelStill: String?
+    get() = if (isVideo) thumbUrl.takeUnless { it.isBlank() || MediaType.isVideoUrl(it) } ?: gridUrl.takeUnless { MediaType.isVideoUrl(it) }
+    else sampleUrl.takeIf { it.isNotBlank() && !MediaType.isVideoUrl(it) } ?: fullUrl.ifBlank { thumbUrl }
+
 /**
  * One page of the feed. Media is always shown whole, never cropped or zoomed; whatever space
  * it leaves is filled by a blurred, darkened copy of itself instead of hard black bars.
@@ -380,8 +381,7 @@ private fun ReelMedia(
     controlsVisible: Boolean = true,
     onControlsVisibleChange: ((Boolean) -> Unit)? = null,
 ) {
-    val still = if (wp.isVideo) wp.thumbUrl.takeUnless { it.isBlank() || MediaType.isVideoUrl(it) } ?: wp.gridUrl.takeUnless { MediaType.isVideoUrl(it) }
-    else wp.sampleUrl.takeIf { it.isNotBlank() && !MediaType.isVideoUrl(it) } ?: wp.fullUrl.ifBlank { wp.thumbUrl }
+    val still = wp.reelStill
     Box(modifier) {
         if (!still.isNullOrBlank()) {
             AsyncImage(
