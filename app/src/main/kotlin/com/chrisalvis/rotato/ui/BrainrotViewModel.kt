@@ -994,6 +994,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     /** [closeViewer] false keeps the viewer open, which then lands on the next image. */
     fun skip(wp: BrainrotWallpaper, closeViewer: Boolean = true) {
         learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.SKIPPED)
+        // Before the skip event, whose Undo message waits for the box to close.
+        TastePrompt.askAfter(liked = false, wp.tags, wp.isNsfw)
         if (undoStack.size >= 3) undoStack.removeFirst()
         undoStack.addLast(wp)
         undoIndex["${wp.source}:${wp.id}"] = _gridItems.value.indexOfFirst { it.source == wp.source && it.id == wp.id }
@@ -1004,13 +1006,15 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Block a URL permanently and remove the wallpaper from the current grid. */
     fun blockAndRemove(wp: BrainrotWallpaper) {
-        blockImage(wp)
+        // Used by Report, which opens an email: no question on top of that.
+        blockImage(wp, askWhy = false)
         viewModelScope.launch { prefs.blockUrl(wp.fullUrl) }
         _selectedItem.update { null }
     }
 
-    fun blockImage(wp: BrainrotWallpaper) {
+    fun blockImage(wp: BrainrotWallpaper, askWhy: Boolean = true) {
         learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.BLOCKED)
+        if (askWhy) TastePrompt.askAfter(liked = false, wp.tags, wp.isNsfw)
         val key = "${wp.source}:${wp.id}"
         persistentBlockedKeys.add(key)
         displayedKeys.add(key)
@@ -1079,13 +1083,16 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** [listNameHint] names a collection created a moment ago, before [lists] has caught up. */
-    fun addToList(listId: String, wp: BrainrotWallpaper, leaveGrid: Boolean = true, listNameHint: String? = null) {
+    fun addToList(listId: String, wp: BrainrotWallpaper, leaveGrid: Boolean = true, listNameHint: String? = null, askWhy: Boolean = true) {
+        // Adding it to a second collection doesn't ask again.
+        val firstSave = savedListIds.value["${wp.source}:${wp.id}"].isNullOrEmpty()
         learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.SAVED)
         _selectedListId.update { listId }
         if (leaveGrid) removeFromGrid(wp)
         viewModelScope.launch {
             val ok = localLists.addWallpaper(listId, wp, explicit = true)
             val ctx = getApplication<Application>().applicationContext
+            if (ok && askWhy && firstSave) TastePrompt.askAfter(liked = true, wp.tags, wp.isNsfw)
             // Saved videos download in the background (Wi-Fi only) so they're ready to rotate.
             if (ok && wp.isVideo) launch(Dispatchers.IO) { runCatching { com.chrisalvis.rotato.data.OfflinePack.keepVideo(ctx, wp) } }
             val list = lists.value.find { it.id == listId }
@@ -1161,9 +1168,14 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     fun saveBatchToList(listId: String) {
         val selectedIds = _batchSelected.value
         if (selectedIds.isEmpty()) return
-        _gridItems.value
-            .filter { "${it.source}:${it.id}" in selectedIds }
-            .forEach { addToList(listId, it) }
+        val batch = _gridItems.value.filter { "${it.source}:${it.id}" in selectedIds }
+        batch.forEach { addToList(listId, it, askWhy = false) }
+        // One question for the lot, with the tags they share most first.
+        val tags = batch.flatMap { wp -> wp.tags.distinctBy(::normalizeTag) }
+            .groupBy(::normalizeTag).values
+            .sortedByDescending { it.size }
+            .map { it.first() }
+        TastePrompt.askAfter(liked = true, tags, batch.any { it.isNsfw }, several = batch.size > 1)
         clearBatchSelection()
     }
 
@@ -1450,6 +1462,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         }
         val key = "${wp.source}:${wp.id}"
         if (_downloadingIds.value.contains(key)) return
+        TastePrompt.askAfter(liked = true, wp.tags, wp.isNsfw)
         viewModelScope.launch {
             _downloadingIds.update { it + key }
             try {

@@ -32,6 +32,13 @@ class TasteViewModel(app: Application) : AndroidViewModel(app) {
     val nsfwMode: StateFlow<Boolean> = rotatoPrefs.nsfwMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val askWhyEnabled: StateFlow<Boolean> = tastePrefs.askWhyEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    fun setAskWhyEnabled(enabled: Boolean) {
+        viewModelScope.launch { tastePrefs.setAskWhyEnabled(enabled) }
+    }
+
     val interestProfiles: StateFlow<List<InterestProfile>> = tastePrefs.interestProfiles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

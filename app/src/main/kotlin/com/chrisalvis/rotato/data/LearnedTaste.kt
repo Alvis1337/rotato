@@ -20,7 +20,9 @@ import kotlin.math.sqrt
 class LearnedTaste(private val context: Context) {
 
     enum class Signal(val weight: Float) {
-        SET_WALLPAPER(3f), SAVED(2f), DOWNLOADED(1.5f), LINGERED(0.6f), FLICKED_PAST(-0.25f), SKIPPED(-1f), BLOCKED(-3f)
+        SET_WALLPAPER(3f), SAVED(2f), DOWNLOADED(1.5f), LINGERED(0.6f), FLICKED_PAST(-0.25f), SKIPPED(-1f), BLOCKED(-3f),
+        /** Tags the user ticked as the reason they liked or disliked a picture. */
+        TOLD_LIKED(4f), TOLD_DISLIKED(-4f)
     }
 
     val weights: Flow<Map<String, Float>> = context.dataStore.data

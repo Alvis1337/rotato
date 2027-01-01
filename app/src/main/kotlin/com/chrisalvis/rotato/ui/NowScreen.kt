@@ -179,7 +179,11 @@ fun NowScreen(
 
     val onPrevious = { viewModel.automation(AutomationReceiver.ACTION_PREVIOUS) }
     val onNext = { viewModel.automation(AutomationReceiver.ACTION_NEXT) }
-    val onFavorite = { viewModel.automation(AutomationReceiver.ACTION_SAVE) }
+    val nowIsNsfw = nowFile?.name in nsfwNames
+    val onFavorite: () -> Unit = {
+        viewModel.automation(AutomationReceiver.ACTION_SAVE)
+        if (!isFavorite) TastePrompt.askAfter(liked = true, now?.tags.orEmpty(), nowIsNsfw)
+    }
     // Blocking deletes the file, so it waits out an Undo snackbar before it happens.
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -190,9 +194,12 @@ fun NowScreen(
             // Only the wallpaper that was on screen at the tap gets blocked: if rotation moves on
             // during the snackbar, blocking "the current one" would hit a different image.
             val tapped = viewModel.nowShowing.value
+            TastePrompt.askAfter(liked = false, tapped?.tags.orEmpty(), nowIsNsfw)
             scope.launch {
                 var undone = false
                 try {
+                    // Undo is offered once the question is out of the way.
+                    TastePrompt.awaitClosed()
                     undone = snackbarHostState.showSnackbar(
                         "Won't show this one again",
                         actionLabel = "Undo",

@@ -187,6 +187,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 val navController = rememberNavController()
 
+                com.chrisalvis.rotato.ui.TastePromptHost()
+
                 val pendingShared = _pendingSharedImages.value
                 if (pendingShared.isNotEmpty() && setupDone == true) {
                     SharedImageDialog(

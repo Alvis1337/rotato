@@ -55,6 +55,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,6 +92,7 @@ fun TasteScreen(vm: TasteViewModel = viewModel(), onNavigateBack: (() -> Unit)? 
     val profiles by vm.interestProfiles.collectAsStateWithLifecycle()
     val tasteProfile by vm.tasteProfile.collectAsStateWithLifecycle()
     val coTagMap by vm.coTagMap.collectAsStateWithLifecycle()
+    val askWhy by vm.askWhyEnabled.collectAsStateWithLifecycle()
     val editingProfile by vm.editingProfile.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -139,6 +141,8 @@ fun TasteScreen(vm: TasteViewModel = viewModel(), onNavigateBack: (() -> Unit)? 
                     sfwTagTiers = sfwTagTiers,
                     nsfwTagTiers = nsfwTagTiers,
                     nsfwMode = nsfwMode,
+                    askWhy = askWhy,
+                    onAskWhy = vm::setAskWhyEnabled,
                     onSetTier = { tag, tier, isNsfw -> vm.setTagTier(tag, tier, isNsfw) },
                     onRemove = { tag, isNsfw -> vm.removeTagTier(tag, isNsfw) },
                     onMove = { tag, tier, fromIsNsfw -> vm.moveTagTier(tag, tier, fromIsNsfw) },
@@ -158,11 +162,29 @@ private fun TiersTab(
     sfwTagTiers: Map<String, TagTier>,
     nsfwTagTiers: Map<String, TagTier>,
     nsfwMode: Boolean,
+    askWhy: Boolean,
+    onAskWhy: (Boolean) -> Unit,
     onSetTier: (String, TagTier, Boolean) -> Unit,
     onRemove: (String, Boolean) -> Unit,
     onMove: (String, TagTier, Boolean) -> Unit,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Ask what I liked or didn't", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "After you save or hide a picture, pick the tags that made the difference.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = askWhy, onCheckedChange = onAskWhy)
+            }
+        }
         item {
             TagTiersSection(
                 title = "SFW",

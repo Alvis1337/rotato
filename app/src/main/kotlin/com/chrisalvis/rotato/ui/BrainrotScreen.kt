@@ -270,6 +270,7 @@ fun BrainrotScreen(
         vm.skipEvent.collect {
             // The viewer shows its own undo pill.
             if (vm.selectedItem.value != null) return@collect
+            TastePrompt.awaitClosed()
             snackbarHostState.currentSnackbarData?.dismiss()
             val result = snackbarHostState.showSnackbar(
                 message = "Wallpaper skipped",
@@ -282,6 +283,7 @@ fun BrainrotScreen(
 
     LaunchedEffect(Unit) {
         vm.blockEvent.collect {
+            TastePrompt.awaitClosed()
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(
                 message = "Image blocked — won't appear again",
@@ -1665,7 +1667,8 @@ private fun WallpaperDetailOverlay(
     // lands while the user is already on the last image keeps the chain going.
     val latestItems by rememberUpdatedState(items)
     // The slideshow is moving on by itself (timer for pictures, end of playback for videos).
-    val slideTimerActive = slideshow && slidePlaying && viewerSettings.slideshowIntervalSecs > 0 &&
+    val tasteQuestion by TastePrompt.question.collectAsStateWithLifecycle()
+    val slideTimerActive = slideshow && tasteQuestion == null && slidePlaying && viewerSettings.slideshowIntervalSecs > 0 &&
         !zoom.zoomed && !showInfoExpanded && !saveMenu && !showTryOn && !showSlideSettings && tagActionTag == null
     LaunchedEffect(Unit) {
         snapshotFlow { pagerState.currentPage >= latestItems.size - 5 }
@@ -2053,6 +2056,7 @@ private fun WallpaperDetailOverlay(
                     slidePlaying = true
                     chromeVisible = true
                 },
+                onLike = if (wallpaper.tags.any { it.isNotBlank() }) ({ TastePrompt.askLiked(wallpaper.tags, wallpaper.isNsfw) }) else null,
             )
         }
 
@@ -2160,6 +2164,7 @@ private fun WallpaperDetailOverlay(
 
         LaunchedEffect(undoTick) {
             if (undoTick == 0) return@LaunchedEffect
+            TastePrompt.awaitClosed()
             kotlinx.coroutines.delay(4_000)
             undoVisible = false
         }

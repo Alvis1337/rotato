@@ -137,6 +137,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
             )
             listsPrefs.addWallpaperEntry(entry)
             Toast.makeText(ctx, "Saved to collection", Toast.LENGTH_SHORT).show()
+            TastePrompt.askAfter(liked = true, item.tags, isNsfw = false)
         }
     }
 

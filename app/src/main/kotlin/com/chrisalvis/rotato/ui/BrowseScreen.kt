@@ -2602,6 +2602,7 @@ private fun WallpaperUrlPreviewDialog(
                         position = if (wallpapers.size > 1) "${pagerState.currentPage + 1} of ${wallpapers.size}" else null,
                         onBack = { onDismiss(currentWallpaper) },
                         onDetails = { showDetails = true },
+                        onLike = if (wp.tags.any { it.isNotBlank() }) ({ TastePrompt.askLiked(wp.tags, wp.isNsfw) }) else null,
                     )
                 }
 

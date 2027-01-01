@@ -1,6 +1,7 @@
 package com.chrisalvis.rotato.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -45,6 +46,7 @@ class TastePreferences(private val context: Context) {
         // Historical key kept as the SFW tier for backward compatibility.
         private val SFW_TAG_TIERS_KEY = stringPreferencesKey("tag_tiers_json")
         private val NSFW_TAG_TIERS_KEY = stringPreferencesKey("nsfw_tag_tiers_json")
+        private val ASK_WHY_KEY = booleanPreferencesKey("taste_ask_why")
         private val INTEREST_PROFILES_KEY = stringPreferencesKey("interest_profiles_json")
     }
 
@@ -79,6 +81,36 @@ class TastePreferences(private val context: Context) {
         context.dataStore.edit { prefs ->
             val obj = runCatching { JSONObject(prefs[key] ?: "{}") }.getOrDefault(JSONObject())
             if (tier == TagTier.NEUTRAL) obj.remove(tag) else obj.put(tag, tier.name)
+            prefs[key] = obj.toString()
+        }
+    }
+
+    /** Ask what was good or bad about a picture after it's saved or hidden. */
+    val askWhyEnabled: Flow<Boolean> = context.dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { it[ASK_WHY_KEY] ?: true }
+
+    suspend fun setAskWhyEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[ASK_WHY_KEY] = enabled }
+    }
+
+    /**
+     * Files [tags] as Like or Dislike in one taste. A tag that's Never in either taste stays
+     * Never, and Love isn't lowered to Like.
+     */
+    suspend fun addReasons(tags: List<String>, liked: Boolean, isNsfw: Boolean) {
+        val key = if (isNsfw) NSFW_TAG_TIERS_KEY else SFW_TAG_TIERS_KEY
+        context.dataStore.edit { prefs ->
+            val never = (parseTierMap(prefs[SFW_TAG_TIERS_KEY]).entries + parseTierMap(prefs[NSFW_TAG_TIERS_KEY]).entries)
+                .filter { it.value == TagTier.NEVER }.mapTo(HashSet()) { normalizeTag(it.key) }
+            val current = parseTierMap(prefs[key])
+            val obj = runCatching { JSONObject(prefs[key] ?: "{}") }.getOrDefault(JSONObject())
+            tags.filter { normalizeTag(it) !in never }.forEach { tag ->
+                // Sites spell tags differently; update the entry that's there instead of adding a twin.
+                val existing = current.entries.firstOrNull { normalizeTag(it.key) == normalizeTag(tag) }
+                if (liked && existing?.value == TagTier.LOVE) return@forEach
+                obj.put(existing?.key ?: tag.trim().lowercase(), (if (liked) TagTier.LIKE else TagTier.DISLIKE).name)
+            }
             prefs[key] = obj.toString()
         }
     }
