@@ -84,7 +84,7 @@ import com.chrisalvis.rotato.data.TagTier
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TasteScreen(vm: TasteViewModel = viewModel(), onNavigateBack: (() -> Unit)? = null) {
+fun TasteScreen(vm: TasteViewModel = viewModel(), onNavigateBack: (() -> Unit)? = null, onOpenSwipe: () -> Unit = {}) {
     val sfwTagTiers by vm.sfwTagTiers.collectAsStateWithLifecycle()
     val nsfwTagTiers by vm.nsfwTagTiers.collectAsStateWithLifecycle()
     val nsfwMode by vm.nsfwMode.collectAsStateWithLifecycle()
@@ -94,7 +94,7 @@ fun TasteScreen(vm: TasteViewModel = viewModel(), onNavigateBack: (() -> Unit)? 
     val coTagMap by vm.coTagMap.collectAsStateWithLifecycle()
     val askWhy by vm.askWhyEnabled.collectAsStateWithLifecycle()
     val editingProfile by vm.editingProfile.collectAsStateWithLifecycle()
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (vm.openOnLearned) 2 else 0) }
 
     if (editingProfile != null) {
         ProfileEditorSheet(
@@ -148,7 +148,7 @@ fun TasteScreen(vm: TasteViewModel = viewModel(), onNavigateBack: (() -> Unit)? 
                     onMove = { tag, tier, fromIsNsfw -> vm.moveTagTier(tag, tier, fromIsNsfw) },
                 )
                 1 -> ProfilesTab(profiles = profiles, onEdit = { vm.startEditProfile(it) }, onDelete = { vm.deleteProfile(it) })
-                2 -> MyTasteTab(tasteProfile = tasteProfile, tagTiers = if (nsfwMode) allTagTiers else sfwTagTiers, onSetTier = { tag, tier -> vm.setTagTier(tag, tier) })
+                2 -> MyTasteTab(vm = vm, canShowNsfw = nsfwMode && !LocalNsfwHidden.current, onOpenSwipe = onOpenSwipe, tasteProfile = tasteProfile, tagTiers = if (nsfwMode) allTagTiers else sfwTagTiers, onSetTier = { tag, tier -> vm.setTagTier(tag, tier) })
                 3 -> CoTagsTab(coTagMap = coTagMap)
             }
         }
@@ -258,8 +258,33 @@ private fun ProfilesTab(
 }
 
 @Composable
-private fun MyTasteTab(tasteProfile: List<Pair<String, Int>>, tagTiers: Map<String, TagTier>, onSetTier: (String, TagTier) -> Unit) {
+private fun MyTasteTab(
+    vm: TasteViewModel,
+    canShowNsfw: Boolean,
+    onOpenSwipe: () -> Unit,
+    tasteProfile: List<Pair<String, Int>>,
+    tagTiers: Map<String, TagTier>,
+    onSetTier: (String, TagTier) -> Unit,
+) {
+    val learned by vm.learned.collectAsStateWithLifecycle()
+    val learnedNsfw by vm.learnedNsfw.collectAsStateWithLifecycle()
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        learnedTags(
+            learned = learned,
+            nsfwSide = learnedNsfw.takeIf { canShowNsfw },
+            onNsfwSide = vm::showLearnedNsfw,
+            onTune = vm::tuneLearned,
+            onForget = vm::forgetLearned,
+            onSwipe = onOpenSwipe,
+        )
+        item {
+            Text(
+                "Most common in your Library",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 16.dp, top = 24.dp, end = 16.dp),
+            )
+        }
         item { TasteProfileSection(tasteProfile = tasteProfile, tagTiers = tagTiers, onSetTier = onSetTier) }
     }
 }

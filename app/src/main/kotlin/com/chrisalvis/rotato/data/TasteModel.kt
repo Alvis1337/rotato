@@ -30,6 +30,13 @@ class TasteModel {
     /** Tags the user ticked as the reason they liked (+) or disliked (-) a picture. */
     private val told = HashMap<String, Float>()
 
+    /** What the user turned up (+) or down (-) by hand in the list of what's been learned. */
+    private val tuned = HashMap<String, Float>()
+
+    /** The Swipe screen's yeses and noes, which are weighed on their own. */
+    private var swipes = SwipeTaste()
+    private var swipeFit: SwipeTaste.Fit? = null
+
     /** Pictures already counted, so saving one and then setting it is one like. */
     private val counted = LinkedHashSet<String>()
 
@@ -76,6 +83,8 @@ class TasteModel {
 
     /** Takes back a like or dislike. Does nothing if it was never counted. */
     fun takeBack(key: String, tags: Collection<String>, like: Boolean) {
+        // "Liked" also covers a yes on the Swipe screen, so taking it back does too.
+        if (like && swipes.remove(key, like = true)) swiped()
         if (!counted.remove((if (like) "+" else "-") + key)) return
         val counts = if (like) likedTags else dislikedTags
         if (like) liked = (liked - 1f).coerceAtLeast(0f) else disliked = (disliked - 1f).coerceAtLeast(0f)
@@ -87,7 +96,86 @@ class TasteModel {
     }
 
     /** "source:id" of the pictures counted as liked. */
-    fun likedKeys(): List<String> = counted.filter { it.startsWith("+") }.map { it.drop(1) }
+    fun likedKeys(): List<String> = counted.filter { it.startsWith("+") }.map { it.drop(1) } + swipes.likedKeys()
+
+    /** "source:id" of every picture already judged, either way. */
+    fun judgedKeys(): Set<String> = counted.mapTo(HashSet()) { it.drop(1) } + swipes.keys()
+
+    val swipeCount: Int get() = swipes.size
+
+    private fun swiped() {
+        swipeFit = null
+        cache = null
+    }
+
+    private fun usual(tag: String): Float = (sentOf(tag) + 1f) / (sent + 1f)
+
+    private fun fit(): SwipeTaste.Fit = swipeFit ?: swipes.fit(::usual).also { swipeFit = it }
+
+    private fun swipePull(tag: String): Float = (fit().pull(tag) * SwipeTaste.weightOf(usual(tag))).toFloat() * SWIPE_PULL
+
+    /** A yes or no on the Swipe screen. Returns the picture's tags it most changed its mind about, as tag to new pull. */
+    fun swipe(key: String, tags: Collection<String>, like: Boolean): List<Pair<String, Float>> {
+        val before = tags.associateWith(::swipePull)
+        if (!swipes.add(key, tags, like)) return emptyList()
+        swiped()
+        val now = tastes()
+        return tags.mapNotNull { t ->
+            val pull = now[t]?.pull ?: return@mapNotNull null
+            val moved = swipePull(t) - before.getValue(t)
+            // Only what this swipe spoke for: a yes that leaves a tag disliked says nothing new.
+            if ((pull > 0) != like || (moved > 0) != like) null else Triple(t, pull, kotlin.math.abs(moved))
+        }.sortedByDescending { it.third }.take(3).map { it.first to it.second }
+    }
+
+    fun unswipe(key: String) {
+        if (swipes.remove(key, like = true) || swipes.remove(key, like = false)) swiped()
+    }
+
+    /** Which of [pool] the Swipe screen shows next, or -1. */
+    fun nextSwipe(pool: List<Collection<String>>, recent: List<Collection<String>>, random: Random = Random): Int =
+        SwipeTaste.next(pool, swipes.size, fit(), ::usual, ::countedPull, recent, random)
+
+    /** One line of the list of what's been learned. */
+    data class Learned(
+        val tag: String,
+        val pull: Float,
+        /** Share of saved and liked pictures with the tag, and of everything the sites sent; null when there's too little to say. */
+        val likedShare: Float?,
+        val usualShare: Float?,
+        /** Of the swiped pictures with the tag: how many got a yes, out of how many. */
+        val swipedYes: Int,
+        val swiped: Int,
+        val byHand: Boolean,
+    )
+
+    /** What's been learned, strongest first. Tags set by hand stay listed even when they end up at neutral. */
+    fun learned(): List<Learned> {
+        val now = tastes()
+        val tally = swipes.tally()
+        return (now.keys + tuned.keys).map { tag ->
+            val (yes, all) = tally[tag] ?: (0 to 0)
+            val n = likedTags[tag] ?: 0f
+            val enough = n >= MIN_COUNT && sent >= MIN_SENT && liked > 0f
+            Learned(tag, now[tag]?.pull ?: 0f, if (enough) (n / liked).coerceAtMost(1f) else null, if (enough) usual(tag) else null, yes, all, tag in tuned)
+        }.sortedByDescending { kotlin.math.abs(it.pull) }
+    }
+
+    /** Moves [tag]'s pull by [by] from where it is now. */
+    fun tune(tag: String, by: Float) {
+        val untuned = countedPull(tag) - (tuned[tag] ?: 0f) + swipePull(tag)
+        val now = (untuned + (tuned[tag] ?: 0f)).coerceIn(-MAX_PULL, MAX_PULL)
+        tuned[tag] = (now + by).coerceIn(-MAX_PULL, MAX_PULL) - untuned
+        cache = null
+    }
+
+    /** Drops everything known about [tag]. It can be learned again from what comes after. */
+    fun forget(tag: String) {
+        likedTags.remove(tag); dislikedTags.remove(tag)
+        told.remove(tag); tuned.remove(tag)
+        swipes.forget(tag)
+        swiped()
+    }
 
     private fun HashMap<String, Float>.halve() {
         entries.forEach { it.setValue(it.value / 2) }
@@ -102,15 +190,24 @@ class TasteModel {
         cache = null
     }
 
+    /** [tag]'s pull from everything but the Swipe screen. */
+    private fun countedPull(tag: String): Float =
+        lift(tag, likedTags, liked) - lift(tag, dislikedTags, disliked) + (told[tag] ?: 0f) + (tuned[tag] ?: 0f)
+
     /** Every tag that stands out. Tags about as common in the likes as anywhere are left out. */
     fun tastes(): Map<String, Taste> = cache ?: buildMap {
-        (likedTags.keys + dislikedTags.keys + told.keys).forEach { tag ->
-            val pull = (lift(tag, likedTags, liked) - lift(tag, dislikedTags, disliked) + (told[tag] ?: 0f))
-                .coerceIn(-MAX_PULL, MAX_PULL)
+        val tally = swipes.tally()
+        val yeses = swipes.likedKeys().size
+        (likedTags.keys + dislikedTags.keys + told.keys + tuned.keys + fit().tags).forEach { tag ->
+            val pull = (countedPull(tag) + swipePull(tag)).coerceIn(-MAX_PULL, MAX_PULL)
             if (pull in -MIN_PULL..MIN_PULL) return@forEach
-            val share = if (liked > 0f) (likedTags[tag] ?: 0f) / liked else 0f
-            // A ticked tag gets room in the feed before there are many likes to measure it by.
-            put(tag, Taste(pull, if ((told[tag] ?: 0f) > 0f) maxOf(share, TOLD_SHARE) else share))
+            val share = maxOf(
+                if (liked > 0f) (likedTags[tag] ?: 0f) / liked else 0f,
+                if (yeses > 0) (tally[tag]?.first ?: 0).toFloat() / yeses else 0f,
+            )
+            // A tag ticked or turned up gets room in the feed before there are many likes to measure it by.
+            val asked = (told[tag] ?: 0f) + (tuned[tag] ?: 0f) > 0f
+            put(tag, Taste(pull, if (asked) maxOf(share, TOLD_SHARE) else share))
         }
     }.also { cache = it }
 
@@ -125,7 +222,7 @@ class TasteModel {
         val p = (n / total).coerceAtMost(1f)
         val z2 = Z * Z
         val low = (p + z2 / (2 * total) - Z * sqrt(p * (1 - p) / total + z2 / (4 * total * total))) / (1 + z2 / total)
-        val usual = (sentOf(tag) + 1f) / (sent + 1f)
+        val usual = usual(tag)
         return if (low <= usual) 0f else ln(low / usual).coerceAtMost(MAX_LIFT)
     }
 
@@ -134,7 +231,8 @@ class TasteModel {
         liked = 0f; likedTags.clear()
         disliked = 0f; dislikedTags.clear()
         told.clear(); counted.clear()
-        cache = null
+        tuned.clear(); swipes.clear()
+        swiped()
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -143,6 +241,8 @@ class TasteModel {
         put("liked", liked.toDouble()); put("likedTags", counts(likedTags))
         put("disliked", disliked.toDouble()); put("dislikedTags", counts(dislikedTags))
         put("told", counts(told))
+        put("tuned", counts(tuned))
+        put("swipes", swipes.toJson())
         put("counted", JSONArray(counted.toList()))
     }
 
@@ -158,9 +258,11 @@ class TasteModel {
         private const val Z = 1.64f
         private const val MAX_LIFT = 3f
         private const val MIN_PULL = 0.3f
-        private const val MAX_PULL = 4f
+        const val MAX_PULL = 4f
         private const val TOLD = 1.5f
         private const val MAX_TOLD = 3f
+        /** Puts what swipes say on the same footing as [lift]. */
+        private const val SWIPE_PULL = 2f
         private const val TOLD_SHARE = 0.15f
 
         /** Most of a batch picked for taste; the rest stays a random mix, so there's always something new. */
@@ -218,6 +320,8 @@ class TasteModel {
             liked = o.optDouble("liked", 0.0).toFloat(); counts("likedTags", likedTags)
             disliked = o.optDouble("disliked", 0.0).toFloat(); counts("dislikedTags", dislikedTags)
             counts("told", told)
+            counts("tuned", tuned)
+            o.optJSONObject("swipes")?.let { swipes = SwipeTaste.fromJson(it) }
             o.optJSONArray("counted")?.let { a -> for (i in 0 until a.length()) counted += a.optString(i) }
         }
     }

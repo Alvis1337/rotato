@@ -179,6 +179,7 @@ fun BrainrotScreen(
     onNavigateToSettings: () -> Unit = {},
     onNavigateToSources: () -> Unit = {},
     onNavigateToTaste: () -> Unit = {},
+    onNavigateToSwipe: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val vm: BrainrotViewModel = externalViewModel ?: viewModel()
@@ -881,6 +882,7 @@ fun BrainrotScreen(
                         onMyTags = { vm.setInterestAlignEnabled(it) },
                         hasMyTags = hasMyTags,
                         onOpenTaste = onNavigateToTaste,
+                        onOpenSwipe = onNavigateToSwipe,
                         coverage = searchCoverage.takeIf { searchQuery.isNotBlank() && it.isNotEmpty() }?.joinToString(" · ") { c ->
                             when {
                                 c.skipped != null -> "${c.name}: ${c.skipped}"

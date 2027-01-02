@@ -68,6 +68,7 @@ import com.chrisalvis.rotato.ui.ScheduleScreen
 import com.chrisalvis.rotato.ui.SetupScreen
 import com.chrisalvis.rotato.ui.SourceHealthScreen
 import com.chrisalvis.rotato.ui.StatsScreen
+import com.chrisalvis.rotato.ui.SwipeScreen
 import com.chrisalvis.rotato.ui.TasteScreen
 import com.chrisalvis.rotato.ui.TasteViewModel
 import com.chrisalvis.rotato.ui.theme.RotatoTheme
@@ -305,7 +306,7 @@ class MainActivity : AppCompatActivity() {
                         onNavigateToIntegrations = { openSettingsCategory("settings_integrations") },
                         onNavigateToAboutData = { openSettingsCategory("settings_about_data") },
                         onNavigateToTools = { openSettingsCategory("settings_tools") },
-                        onNavigateToTaste = { navController.navigate("taste") },
+                        onNavigateToTaste = { tasteViewModel.openOnLearned = false; navController.navigate("taste") },
                         modifier = paneModifier,
                     )
                 }
@@ -385,7 +386,8 @@ class MainActivity : AppCompatActivity() {
                                     externalViewModel = brainrotViewModel,
                                     onNavigateToSettings = { onTabSelected(navTabs.indexOfFirst { it.route == "settings" }) },
                                     onNavigateToSources = { navController.navigate("sources") },
-                                    onNavigateToTaste = { navController.navigate("taste") },
+                                    onNavigateToTaste = { tasteViewModel.openOnLearned = false; navController.navigate("taste") },
+                                    onNavigateToSwipe = { navController.navigate("swipe") { launchSingleTop = true } },
                                 )
                             }
                             // Saved: collections, with In rotation as the first card.
@@ -508,7 +510,25 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
                             composable("taste") {
-                                TasteScreen(vm = tasteViewModel, onNavigateBack = { navController.popBackStack() })
+                                TasteScreen(
+                                    vm = tasteViewModel,
+                                    onNavigateBack = { navController.popBackStack() },
+                                    // Back to the Swipe screen if that's where this was opened from.
+                                    onOpenSwipe = { if (!navController.popBackStack("swipe", inclusive = false)) navController.navigate("swipe") },
+                                )
+                            }
+                            composable("swipe") {
+                                val lists by brainrotViewModel.lists.collectAsStateWithLifecycle()
+                                SwipeScreen(
+                                    lists = lists,
+                                    onSave = { wp, list ->
+                                        if (list != null) brainrotViewModel.addToList(list.id, wp, askWhy = false)
+                                        else brainrotViewModel.createList("Favorites") { brainrotViewModel.addToList(it.id, wp, listNameHint = it.name, askWhy = false) }
+                                    },
+                                    onOpenLearned = { tasteViewModel.openOnLearned = true; navController.navigate("taste") { launchSingleTop = true } },
+                                    onOpenSources = { navController.navigate("sources") },
+                                    onNavigateBack = { navController.popBackStack() },
+                                )
                             }
                         }
                         if (showBottomBar) {

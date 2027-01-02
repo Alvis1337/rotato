@@ -29,6 +29,10 @@ object TasteStore {
     /** "source:id" of pictures counted as liked, including saved ones. Filled by the first use. */
     val likedKeys: StateFlow<Set<String>> = _likedKeys.asStateFlow()
 
+    private val _changes = MutableStateFlow(0)
+    /** Goes up whenever something was counted, so a screen showing what's been learned can read it again. */
+    val changes: StateFlow<Int> = _changes.asStateFlow()
+
     private fun refreshLiked() {
         _likedKeys.value = (sfw.likedKeys() + nsfw.likedKeys()).toSet()
     }
@@ -66,6 +70,42 @@ object TasteStore {
         if (learning(context)) use(context) { model(isNsfw).tell(tagsOf(tags), like) }
     }
 
+    /** A yes or no on the Swipe screen. Returns the tags it changed its mind about most, with their new pull. */
+    suspend fun swipe(context: Context, wp: BrainrotWallpaper, like: Boolean): List<Pair<String, Float>> =
+        if (!learning(context)) emptyList() else use(context) {
+            model(wp.isNsfw).swipe("${wp.source}:${wp.id}", tagsOf(wp.tags), like).also { if (like) refreshLiked() }
+        }
+
+    suspend fun unswipe(context: Context, wp: BrainrotWallpaper) = use(context) {
+        model(wp.isNsfw).unswipe("${wp.source}:${wp.id}")
+        refreshLiked()
+    }
+
+    /** "source:id" of pictures already swiped, liked or disliked. */
+    suspend fun judged(context: Context): Set<String> = use(context, save = false) { sfw.judgedKeys() + nsfw.judgedKeys() }
+
+    suspend fun swipeCount(context: Context): Int = use(context, save = false) { sfw.swipeCount + nsfw.swipeCount }
+
+    /** Which of [pool] the Swipe screen shows next; null when it's empty. Chosen here, from what the sites already sent. */
+    suspend fun nextSwipe(context: Context, pool: List<BrainrotWallpaper>, recent: List<BrainrotWallpaper>): BrainrotWallpaper? {
+        if (pool.isEmpty()) return null
+        return use(context, save = false) {
+            // SFW and NSFW are learned apart, so each picture is judged among its own kind.
+            val kind = pool.random().isNsfw
+            val some = pool.filter { it.isNsfw == kind }
+            some.getOrNull(model(kind).nextSwipe(some.map { tagsOf(it.tags) }, recent.map { tagsOf(it.tags) }))
+        }
+    }
+
+    /** What's been learned, for the Taste screen. */
+    suspend fun learned(context: Context, isNsfw: Boolean): List<TasteModel.Learned> =
+        use(context, save = false) { model(isNsfw).learned() }
+
+    /** Turns a tag up or down by hand. Works with learning off too. */
+    suspend fun tune(context: Context, tag: String, by: Float, isNsfw: Boolean) = use(context) { model(isNsfw).tune(tag, by) }
+
+    suspend fun forget(context: Context, tag: String, isNsfw: Boolean) = use(context) { model(isNsfw).forget(tag) }
+
     /** The "Learn what I like" switch: off, nothing new is counted. */
     suspend fun learning(context: Context): Boolean = LearnedTaste(context).forYouEnabled.first()
 
@@ -80,6 +120,7 @@ object TasteStore {
             val fresh = !loaded && load(context)
             val result = block()
             if (save || fresh) write(context)
+            if (save) _changes.value++
             result
         }
     }

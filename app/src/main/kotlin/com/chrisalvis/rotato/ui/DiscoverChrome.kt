@@ -115,6 +115,7 @@ internal fun DiscoverTopBar(
     /** Whether "My tags" has any tags to search for; null while that's loading. */
     hasMyTags: Boolean?,
     onOpenTaste: () -> Unit,
+    onOpenSwipe: () -> Unit,
     /** While searching: what each source returned, or why it sat out. */
     coverage: String? = null,
     modifier: Modifier = Modifier,
@@ -210,7 +211,7 @@ internal fun DiscoverTopBar(
                 )
             }
             // A typed search replaces either feed, so the choice only shows without one.
-            if (query.isBlank()) DiscoverModeSwitch(myTags, onMyTags, hasMyTags, onOpenTaste)
+            if (query.isBlank()) DiscoverModeSwitch(myTags, onMyTags, hasMyTags, onOpenTaste, onOpenSwipe)
             SavedSearchTabs(pinned = pinned, current = query, onSelect = onSelectPinned, onPinCurrent = onPinCurrent)
         }
     }

@@ -83,12 +83,13 @@ enum class DiscoverViewMode(val key: String, val label: String) {
  * phone; "My tags" asks the sites for the tags the user marked Love or Like.
  */
 @Composable
-internal fun DiscoverModeSwitch(myTags: Boolean, onMyTags: (Boolean) -> Unit, hasMyTags: Boolean?, onOpenTaste: () -> Unit) {
+internal fun DiscoverModeSwitch(myTags: Boolean, onMyTags: (Boolean) -> Unit, hasMyTags: Boolean?, onOpenTaste: () -> Unit, onOpenSwipe: () -> Unit) {
     Column(Modifier.padding(horizontal = 12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterChip(selected = !myTags, onClick = { if (myTags) onMyTags(false) }, label = { Text("For you") })
             FilterChip(selected = myTags, onClick = { if (!myTags) onMyTags(true) }, label = { Text("My tags") })
             if (myTags) AssistChip(onClick = onOpenTaste, label = { Text("Edit tags") })
+            else AssistChip(onClick = onOpenSwipe, label = { Text("Swipe to teach it") })
         }
         if (myTags) Text(
             if (hasMyTags == false) "No tags to search for yet, so this is a general mix. Mark some Love or Like."

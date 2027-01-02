@@ -7,7 +7,9 @@ import com.chrisalvis.rotato.data.InterestProfile
 import com.chrisalvis.rotato.data.LocalListsPreferences
 import com.chrisalvis.rotato.data.RotatoPreferences
 import com.chrisalvis.rotato.data.TagTier
+import com.chrisalvis.rotato.data.TasteModel
 import com.chrisalvis.rotato.data.TastePreferences
+import com.chrisalvis.rotato.data.TasteStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -89,6 +91,30 @@ class TasteViewModel(app: Application) : AndroidViewModel(app) {
                 .filter { it.value.isNotEmpty() }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    /** Set before opening Taste to land on what's been learned rather than the tiers. */
+    var openOnLearned = false
+
+    private val _learnedNsfw = MutableStateFlow(false)
+    /** Which side of what's been learned is showing. SFW whenever NSFW is off or hidden. */
+    val learnedNsfw: StateFlow<Boolean> = combine(_learnedNsfw, rotatoPrefs.nsfwMode, rotatoPrefs.nsfwHidden) { want, on, hidden -> want && on && !hidden }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** What For you has learned, read again whenever something new is counted. */
+    val learned: StateFlow<List<TasteModel.Learned>?> = combine(learnedNsfw, TasteStore.changes) { nsfw, _ -> TasteStore.learned(app, nsfw) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun showLearnedNsfw(nsfw: Boolean) { _learnedNsfw.value = nsfw }
+
+    fun tuneLearned(tag: String, by: Float) {
+        val nsfw = learnedNsfw.value
+        viewModelScope.launch { TasteStore.tune(getApplication(), tag, by, nsfw) }
+    }
+
+    fun forgetLearned(tag: String) {
+        val nsfw = learnedNsfw.value
+        viewModelScope.launch { TasteStore.forget(getApplication(), tag, nsfw) }
+    }
 
     private val _editingProfile = MutableStateFlow<InterestProfile?>(null)
     val editingProfile: StateFlow<InterestProfile?> = _editingProfile
