@@ -125,15 +125,14 @@ object DailyPick {
     }
 
     /**
-     * Asks every enabled source for a page (its own tags, plus a couple of the user's most-liked
-     * learned tags so the pool leans their way), drops anything already seen, saved, blocked or
-     * picked before, and returns the best "For you" score.
+     * Asks every enabled source for its general search (or the source's own tags), drops anything
+     * already seen, saved, blocked or picked before, and returns the best fit for what [TasteStore]
+     * has learned. The choosing happens here: the searches say nothing about what the user likes.
      */
     private suspend fun findPick(context: Context): BrainrotWallpaper? = coroutineScope {
         val prefs = RotatoPreferences(context)
         val pluginRepo = PluginRepository(context)
-        val learned = LearnedTaste(context)
-        val weights = learned.weights.first()
+        val tastes = if (LearnedTaste(context).forYouEnabled.first()) TasteStore.tastes(context, isNsfw = false) else emptyMap()
         val blocklist = ContentBlocklist.load(context, nsfw = false)
         val blockedKeys = prefs.blockedImageKeys.first()
         val seen = prefs.seenWallpaperKeys.first()
@@ -143,11 +142,6 @@ object DailyPick {
         val savedUrls = saved.mapNotNullTo(HashSet()) { it.fullUrl.takeIf(String::isNotBlank) }
         val filters = prefs.brainrotFilters.first().copy(videoOnly = false)
         val foldCanvas = if (isFoldable(context)) wallpaperTargetSize(context) else null
-
-        // The tags the user has leaned into most; one or two of them join each source's searches.
-        val likedTags = weights.entries.filter { it.value > 1f }
-            .sortedByDescending { it.value }.take(12).map { it.key }
-            .filterNot { it in blocklist.tags }
 
         val sources = LocalSourcesPreferences(context).sources.first().filter { it.enabled }
         val candidates = sources.map { source ->
@@ -159,17 +153,18 @@ object DailyPick {
                 ) return@async emptyList<BrainrotWallpaper>()
                 if (!PluginExecutor.canServe(manifest, false, source)) return@async emptyList<BrainrotWallpaper>()
                 if (!blocklist.allowsSource(manifest)) return@async emptyList<BrainrotWallpaper>()
-                val queries = buildList {
-                    add(source.tags.trim())
-                    if (source.tags.isBlank()) likedTags.shuffled().take(2).forEach { add(it) }
-                }.map { q ->
+                val q = source.tags.trim().let { q ->
                     if (manifest.maxTagCount == Int.MAX_VALUE) q
                     else q.split(Regex("\\s+")).filter { it.isNotBlank() }.take(manifest.maxTagCount).joinToString(" ")
-                }.distinct()
-                queries.map { q ->
+                }
+                // Each ask is a random page. Three give more to choose from where posts carry tags
+                // to choose by; Zerochan needs a request for every post, so it gets one.
+                val pages = if (tastes.isNotEmpty() && PluginExecutor.carriesTags(manifest) &&
+                    manifest.protocol != com.chrisalvis.rotato.data.plugins.Protocol.ZEROCHAN) 3 else 1
+                List(pages) {
                     async {
                         try {
-                            PluginExecutor.fetchPage(manifest, source, q, emptyList(), false, filters, 60)
+                            PluginExecutor.fetchPage(manifest, source, q, emptyList(), false, filters, 100)
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             AppErrorLog.log("DailyPick", "${source.pluginId} q=$q", e)
@@ -196,7 +191,7 @@ object DailyPick {
                 !wp.isVideo && !wp.isNsfw && key !in past && key !in blockedKeys && key !in savedIds && !blocklist.blocks(wp)
             }
         }
-        pool.maxByOrNull { LearnedTaste.score(it, weights, foldCanvas) + Random.nextFloat() * 0.6f }
+        pool.maxByOrNull { TasteModel.score(it.tags.map(::normalizeTag), tastes) + LearnedTaste.sharpness(it, foldCanvas) + Random.nextFloat() * 0.6f }
     }
 
     private suspend fun downloadPreview(context: Context, wp: BrainrotWallpaper): Bitmap? {

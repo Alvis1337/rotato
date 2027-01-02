@@ -91,6 +91,7 @@ class RotatoApp : Application(), ImageLoaderFactory {
             UnfoldWatcherService.sync(this@RotatoApp, RotatoPreferences(this@RotatoApp).rotateOnUnfold.first())
             com.chrisalvis.rotato.data.PlaceRules.register(this@RotatoApp)
             runCatching { com.chrisalvis.rotato.worker.DailyPickWorker.sync(this@RotatoApp) }
+            runCatching { com.chrisalvis.rotato.data.LearnedTaste(this@RotatoApp).dropOldScores() }
         }
     }
 
@@ -152,7 +153,9 @@ class RotatoApp : Application(), ImageLoaderFactory {
             // default of 5 requests per host left most tiles queued behind slow downloads.
             .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = 12 })
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            // A download that only trickles never trips the read timeout; end it so it can be retried.
+            .callTimeout(2, java.util.concurrent.TimeUnit.MINUTES)
             .build()
         return ImageLoader.Builder(this)
             .okHttpClient(client)

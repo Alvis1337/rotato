@@ -50,7 +50,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -118,17 +126,12 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resetLearnedTaste() {
         viewModelScope.launch {
-            learnedTaste.reset()
             TasteStore.reset(getApplication())
         }
     }
 
-    private fun learn(wp: BrainrotWallpaper, signal: com.chrisalvis.rotato.data.LearnedTaste.Signal) {
-        viewModelScope.launch(Dispatchers.IO) {
-            // Daily Pick still reads these; the Discover feed goes by TasteStore.
-            runCatching { learnedTaste.record(wp.tags, signal) }
-            TasteStore.react(getApplication(), wp, like = signal.weight > 0)
-        }
+    private fun learn(wp: BrainrotWallpaper, like: Boolean) {
+        viewModelScope.launch { TasteStore.react(getApplication(), wp, like) }
     }
     private val malRepo = MalRepository(app)
     private val feedRepo = FeedRepository(File(app.filesDir, "rotato_images").also { it.mkdirs() })
@@ -396,6 +399,12 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     /** Page-level cache: keyed by "SOURCETYPE:query", populated in parallel at load time */
     private val pageCache = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<BrainrotWallpaper>>()
 
+    /** Page fetches under way, by cache key, so a slow site is never asked the same thing twice at once. Main thread only. */
+    private val inFlight = HashMap<String, Deferred<Boolean>>()
+    /** Parent of the image prefetches, so a reset can drop them all. */
+    private val prefetches = SupervisorJob(viewModelScope.coroutineContext[Job])
+    private val prefetchSlots = Semaphore(PREFETCH_AT_ONCE)
+
     // Bumped on every reset. Network calls can't be interrupted, so a fetch started before a
     // reset (e.g. with NSFW still on) checks this before touching the caches or the grid.
     @Volatile private var feedGeneration = 0
@@ -580,6 +589,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             // a filter, pull to refresh) put the same posts back at the top each time.
             feedGeneration++
             pageCache.clear()
+            inFlight.clear()
+            prefetches.cancelChildren()
             currentDiscoverRequests = null
             _endReached.update { false }
             _noResults.update { false }
@@ -665,37 +676,42 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             val held = LinkedHashMap<String, BrainrotWallpaper>()
             var totalSkipped = 0
             var round = 0
-            val asked = java.util.concurrent.atomic.AtomicInteger(0)
-            val failed = java.util.concurrent.atomic.AtomicInteger(0)
+            var asked = 0
+            var failed = 0
             while (newItems.size < target && round < 3) {
             // Step 1: fetch pages — every (source, query) pair runs in its own coroutine so
             // multiple MAL title queries for the same source don't block each other.
             val seenKeys = displayedKeys.toSet()
-            sourcesWithQueries.flatMap { request ->
-                val source = request.source
-                val sourceKey = source.pluginId.lowercase()
+            val waiting = sourcesWithQueries.flatMap { request ->
+                val sourceKey = request.source.pluginId.lowercase()
                 val excludes = seenKeys
                     .filter { it.startsWith("$sourceKey:") }
                     .map { it.removePrefix("$sourceKey:") }
                 request.queries.mapNotNull { q ->
-                    val ck = cacheKey(source, q)
                     // A page still held counts as an answer: that source isn't unreachable.
-                    asked.incrementAndGet()
-                    if (pageCache[ck]?.isNotEmpty() == true) return@mapNotNull null
-                    async(Dispatchers.IO) {
-                        val page = fetchPageForSource(source, q, excludes, request.effectiveNsfw, fetchFilters, fetchLimit, onFailed = { failed.incrementAndGet() })
-                        Log.d("DiscoverFetch", "${source.pluginId} q=$q → ${page.size} items after filter (r${round+1})")
-                        if (page.isNotEmpty() && generation == feedGeneration) {
-                            pageCache[ck] = ArrayDeque(page.shuffled())
-                            if (q == request.general) TasteStore.sent(ctx, page)
-                        }
-                        if (generation == feedGeneration) {
-                            val name = sourceLabel(source)
-                            _searchCoverage.update { list -> list.map { if (it.name == name && it.skipped == null) it.copy(found = it.found + page.size, asked = true) else it } }
-                        }
-                    }
+                    asked++
+                    if (pageCache[cacheKey(request.source, q)]?.isNotEmpty() == true) null
+                    else fetchInto(request, q, excludes, fetchFilters, fetchLimit, countCoverage = true)
                 }
-            }.awaitAll()
+            }
+            // One slow or dead site used to hold up every batch until it timed out. After a moment,
+            // go on with what the others sent; a late page still lands in the cache for next time.
+            withTimeoutOrNull(SLOW_SITE_MS) { waiting.joinAll() }
+            var pending = -1
+            while (true) {
+                val now = waiting.count { it.isActive }
+                if (now == 0) break
+                if (now != pending) {
+                    pending = now
+                    val ready = pageCache.values.sumOf { page ->
+                        page.count { "${it.source}:${it.id}" !in displayedKeys && (nsfw || !it.isNsfw) && !blocklist.blocks(it) }
+                    }
+                    if (ready >= target - newItems.size) break
+                }
+                delay(100)
+            }
+            if (generation != feedGeneration) return@launch
+            failed += waiting.count { it.isCompleted && !it.isCancelled && !it.await() }
 
             // Step 2: drain from caches — purely in-memory, no network
             val tastes = if (learns) TasteStore.tastes(ctx, nsfw) else emptyMap()
@@ -713,7 +729,6 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             if (generation != feedGeneration) return@launch
             picks.forEach { wp ->
                 if (!displayedKeys.add("${wp.source}:${wp.id}")) return@forEach
-                prefetchGridImage(ctx, wp)
                 newItems += wp
             }
             var passedOver = 0
@@ -734,11 +749,10 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 if (passedOver < target && TasteModel.passOver(wp.tags.map(::normalizeTag), tastes)) { passedOver++; continue }
                 totalSkipped = 0
                 displayedKeys.add(key)
-                prefetchGridImage(ctx, wp)
                 newItems += wp
             }
             // No source could be reached: asking them all again right away won't change that.
-            if (asked.get() > 0 && failed.get() == asked.get()) break
+            if (asked > 0 && failed == asked) break
             // If still under target, clear caches so next round fetches fresh pages
             round++
             if (round < 3 && newItems.size < target) pageCache.clear()
@@ -747,12 +761,11 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             for ((key, wp) in held) {
                 if (newItems.size >= target) break
                 if (!displayedKeys.add(key)) continue
-                prefetchGridImage(ctx, wp)
                 newItems += wp
             }
 
             Log.d("DiscoverFetch", "drain complete — ${newItems.size} new items, ${displayedKeys.size} total seen")
-            val unreachable = asked.get() > 0 && failed.get() == asked.get()
+            val unreachable = asked > 0 && failed == asked
             if (newItems.isEmpty() && generation != feedGeneration) return@launch
             if (newItems.isEmpty()) {
                 if (_gridItems.value.isEmpty()) {
@@ -800,6 +813,8 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
                 if (generation != feedGeneration) return@launch
                 _gridItems.update { it + orderedItems.notIn(it) }  // single batch update → one recomposition
                 _hasNewBatch.update { true }
+                // The first tiles are on screen and load themselves.
+                prefetchGridImages(ctx, if (isInitial) orderedItems.drop(ON_SCREEN_TILES) else orderedItems)
                 if (tastes.values.any { it.pull > 0 }) topUp(sourcesWithQueries, fetchFilters, fetchLimit)
                 viewModelScope.launch(Dispatchers.IO) {
                     prefs.addSeenWallpaperKeys(newItems.map { "${it.source}:${it.id}" }.toSet())
@@ -811,7 +826,48 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private var topUpJob: Job? = null
+    /**
+     * Fetches a page of [query] and adds it to the cache. Not tied to the batch that asked, which
+     * may go on without it. False when the site couldn't be reached. Call on the main thread.
+     */
+    private fun fetchInto(
+        request: DiscoverRequest,
+        query: String,
+        excludes: List<String>,
+        filters: BrainrotFilters,
+        limit: Int,
+        countCoverage: Boolean,
+    ): Deferred<Boolean> {
+        val source = request.source
+        val ck = cacheKey(source, query)
+        inFlight[ck]?.takeIf { it.isActive }?.let { return it }
+        val generation = feedGeneration
+        val job = viewModelScope.async(start = CoroutineStart.LAZY) {
+            val reached = java.util.concurrent.atomic.AtomicBoolean(true)
+            val page = withContext(Dispatchers.IO) {
+                fetchPageForSource(source, query, excludes, request.effectiveNsfw, filters, limit, onFailed = { reached.set(false) })
+            }
+            Log.d("DiscoverFetch", "${source.pluginId} → ${page.size} items after filter")
+            if (generation != feedGeneration) return@async reached.get()
+            if (page.isNotEmpty()) {
+                val all = (pageCache[ck].orEmpty() + page.shuffled()).distinctBy { it.id }
+                    .filter { "${it.source}:${it.id}" !in displayedKeys }
+                pageCache[ck] = ArrayDeque(all.takeLast(MAX_HELD))
+                // Counted on the side: the batch doesn't wait for it to be written down.
+                if (query == request.general) viewModelScope.launch { TasteStore.sent(getApplication(), page) }
+            }
+            if (countCoverage) {
+                val name = sourceLabel(source)
+                _searchCoverage.update { list -> list.map { if (it.name == name && it.skipped == null) it.copy(found = it.found + page.size, asked = true) else it } }
+            }
+            reached.get()
+        }
+        inFlight[ck] = job
+        // A reset empties the map, and a newer fetch may have taken this one's place.
+        job.invokeOnCompletion { viewModelScope.launch { if (inFlight[ck] === job) inFlight.remove(ck) } }
+        job.start()
+        return job
+    }
 
     /**
      * After a "For you" batch, fetches one more page of each site's general search, so the next
@@ -819,27 +875,15 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
      * likes is never in it. Only post details come down; images load once a post is picked.
      */
     private fun topUp(requests: List<DiscoverRequest>, filters: BrainrotFilters, limit: Int) {
-        if (topUpJob?.isActive == true) return
         val generation = feedGeneration
-        topUpJob = viewModelScope.launch {
-            val ctx = getApplication<Application>()
+        viewModelScope.launch {
             requests.forEach { request ->
                 val query = request.general ?: return@forEach
                 val manifest = pluginRepository.getManifest(request.source.pluginId) ?: return@forEach
                 // Nothing to pick by without tags, and Zerochan needs a request for every post.
                 if (!PluginExecutor.carriesTags(manifest) || manifest.protocol == Protocol.ZEROCHAN) return@forEach
-                launch {
-                    val page = withContext(Dispatchers.IO) {
-                        fetchPageForSource(request.source, query, emptyList(), request.effectiveNsfw, filters, limit)
-                    }
-                    if (page.isEmpty() || generation != feedGeneration) return@launch
-                    TasteStore.sent(ctx, page)
-                    if (generation != feedGeneration) return@launch
-                    val ck = cacheKey(request.source, query)
-                    val all = (pageCache[ck].orEmpty() + page.shuffled()).distinctBy { it.id }
-                        .filter { "${it.source}:${it.id}" !in displayedKeys }
-                    pageCache[ck] = ArrayDeque(all.takeLast(MAX_HELD))
-                }
+                if (generation != feedGeneration) return@launch
+                fetchInto(request, query, emptyList(), filters, limit, countCoverage = false)
             }
         }
     }
@@ -865,8 +909,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
             if (boostTags.isNotEmpty() && tags.any { it in boostTags }) s += 1.0
             if (demoteTags.isNotEmpty() && tags.any { it in demoteTags }) s -= 1.0
             s += TasteModel.score(tags, tastes)
-            // No learned weights here: this is only the bonus for sharp images that fit the screen.
-            if (favourSharp) s += com.chrisalvis.rotato.data.LearnedTaste.score(wp, emptyMap(), foldCanvasForRanking)
+            if (favourSharp) s += com.chrisalvis.rotato.data.LearnedTaste.sharpness(wp, foldCanvasForRanking)
             s
         }
         val mean = raw.average()
@@ -994,6 +1037,10 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
         const val TASTE_PULL = 1.0
         /** Posts kept per search for "For you" to pick from; the oldest go first. */
         const val MAX_HELD = 300
+        /** How long a batch waits for every site before going on with the ones that answered. */
+        const val SLOW_SITE_MS = 4_000L
+        const val PREFETCH_AT_ONCE = 3
+        const val ON_SCREEN_TILES = 8
         const val STRICT_SKIP_REASON = "can't be checked for Never tags"
         /** MAL shows drawn per feed session; each source searches up to 5 of them. */
         const val MAL_DRAW = 10
@@ -1175,7 +1222,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [closeViewer] false keeps the viewer open, which then lands on the next image. */
     fun skip(wp: BrainrotWallpaper, closeViewer: Boolean = true) {
-        learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.SKIPPED)
+        learn(wp, like = false)
         // Before the skip event, whose Undo message waits for the box to close.
         TastePrompt.askAfter(liked = false, wp.tags, wp.isNsfw)
         if (undoStack.size >= 3) undoStack.removeFirst()
@@ -1195,7 +1242,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun blockImage(wp: BrainrotWallpaper, askWhy: Boolean = true) {
-        learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.BLOCKED)
+        learn(wp, like = false)
         if (askWhy) TastePrompt.askAfter(liked = false, wp.tags, wp.isNsfw)
         val key = "${wp.source}:${wp.id}"
         persistentBlockedKeys.add(key)
@@ -1233,7 +1280,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setWallpaperDirectly(wp: BrainrotWallpaper) {
-        learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.SET_WALLPAPER)
+        learn(wp, like = true)
         if (wp.isVideo) {
             setVideoWallpaper(wp)
             return
@@ -1269,7 +1316,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     fun addToList(listId: String, wp: BrainrotWallpaper, leaveGrid: Boolean = true, listNameHint: String? = null, askWhy: Boolean = true) {
         // Adding it to a second collection, or saving one that was just liked, doesn't ask again.
         val firstSave = savedListIds.value["${wp.source}:${wp.id}"].isNullOrEmpty() && "${wp.source}:${wp.id}" !in likedKeys.value
-        learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.SAVED)
+        learn(wp, like = true)
         _selectedListId.update { listId }
         if (leaveGrid) removeFromGrid(wp)
         viewModelScope.launch {
@@ -1638,7 +1685,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadToRotation(wp: BrainrotWallpaper) {
-        learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.DOWNLOADED)
+        learn(wp, like = true)
         if (wp.isVideo) {
             Toast.makeText(getApplication(), "Videos can't be set as a wallpaper", Toast.LENGTH_SHORT).show()
             return
@@ -1668,7 +1715,7 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveToGallery(wp: BrainrotWallpaper) {
         if (!com.chrisalvis.rotato.data.LegacyStoragePermission.ensure(getApplication<Application>())) return
-        learn(wp, com.chrisalvis.rotato.data.LearnedTaste.Signal.DOWNLOADED)
+        learn(wp, like = true)
         val key = "gallery:${wp.source}:${wp.id}"
         if (_downloadingIds.value.contains(key)) return
         viewModelScope.launch {
@@ -1685,21 +1732,28 @@ class BrainrotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Warms the disk cache with the image the grid tile will show. This used to prefetch
-     * sampleUrl (the 4K original for Wallhaven) at full decode size into the memory cache for
-     * every item in a batch, which queued dozens of multi-megabyte downloads ahead of the tiles
-     * actually on screen and evicted their bitmaps.
+     * Warms the disk cache with the images of tiles further down, a few at a time and in the order
+     * they'll be reached. A whole batch used to be queued at once, so the tiles actually on screen
+     * waited behind dozens of downloads nobody could see yet.
      */
-    private fun prefetchGridImage(ctx: android.content.Context, wp: BrainrotWallpaper) {
-        if (wp.isVideo) return
-        val url = (if (dataSaverActive.value) wp.dataSaverUrl else wp.gridUrl).takeIf { it.isNotBlank() } ?: return
-        ctx.imageLoader.enqueue(
-            ImageRequest.Builder(ctx)
-                .data(url)
-                .diskCacheKey(url)
-                .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                .size(512)
-                .build()
-        )
+    private fun prefetchGridImages(ctx: android.content.Context, items: List<BrainrotWallpaper>) {
+        viewModelScope.launch(prefetches) {
+            items.forEach { wp ->
+                if (wp.isVideo) return@forEach
+                val url = (if (dataSaverActive.value) wp.dataSaverUrl else wp.gridUrl).takeIf { it.isNotBlank() } ?: return@forEach
+                launch {
+                    prefetchSlots.withPermit {
+                        ctx.imageLoader.execute(
+                            ImageRequest.Builder(ctx)
+                                .data(url)
+                                .diskCacheKey(url)
+                                .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                                .size(512)
+                                .build()
+                        )
+                    }
+                }
+            }
+        }
     }
 }

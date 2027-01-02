@@ -8,15 +8,22 @@ import com.chrisalvis.rotato.data.matches
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Engine for Zerochan's JSON API. Requires a custom User-Agent. */
 object ZerochanEngine : PluginEngine() {
     override val protocol = Protocol.ZEROCHAN
     private const val PAGE_SIZE = 20
     private const val MAX_PAGE = 50
+    private const val POSTS_PER_PAGE = 12
+    private const val DETAILS_AT_ONCE = 4
+    private val client = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
     private const val ZEROCHAN_UA = "Rotato wallpaper app - alvis"
 
     override suspend fun fetch(
@@ -55,9 +62,20 @@ object ZerochanEngine : PluginEngine() {
             val w = item.optInt("width"); val h = item.optInt("height")
             if (!filters.matches(w, h)) return@mapNotNull null
             item
-        }.take(limit.coerceAtMost(PAGE_SIZE))
+        }.shuffled().take(limit.coerceAtMost(POSTS_PER_PAGE))
+        // Every post needs a request of its own for its image link. A few at a time, and if the site
+        // stops answering, the rest aren't tried: 20 at once got slowed down and held the feed up.
+        val slots = Semaphore(DETAILS_AT_ONCE)
+        val misses = AtomicInteger(0)
         return coroutineScope {
-            candidates.map { item -> async { buildWallpaper(base, item, manifest) } }.awaitAll().filterNotNull()
+            candidates.map { item ->
+                async {
+                    slots.withPermit {
+                        if (misses.get() >= DETAILS_AT_ONCE) null
+                        else buildWallpaper(base, item, manifest).also { if (it == null) misses.incrementAndGet() }
+                    }
+                }
+            }.awaitAll().filterNotNull()
         }
     }
 
@@ -112,7 +130,7 @@ object ZerochanEngine : PluginEngine() {
 
     private fun fetchJson(url: String): JSONObject? = runCatching {
         val req = Request.Builder().url(url).header("User-Agent", ZEROCHAN_UA).build()
-        http.newCall(req).execute().use { resp ->
+        client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) null
             else JSONObject(resp.body?.string() ?: return@use null)
         }

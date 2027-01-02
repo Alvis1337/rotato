@@ -89,7 +89,10 @@ fun FullscreenImage(
     var state by remember(url, attempt) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     val progressMap by ImageLoadProgress.progress.collectAsStateWithLifecycle()
     val progress = progressMap[url]
-    val loading = state is AsyncImagePainter.State.Loading || state is AsyncImagePainter.State.Empty
+    // Trouble on the way is retried by itself first; the message is for when that hasn't helped.
+    val retrying = (state as? AsyncImagePainter.State.Error)?.let { worthRetrying(it.result.throwable, attempt) } == true
+    if (retrying) RetryLater(attempt) { attempt++ }
+    val loading = retrying || state is AsyncImagePainter.State.Loading || state is AsyncImagePainter.State.Empty
     var slow by remember(url, attempt) { mutableStateOf(false) }
     LaunchedEffect(loading) {
         if (loading) { delay(INDICATOR_DELAY_MS); slow = true } else slow = false
@@ -122,7 +125,7 @@ fun FullscreenImage(
         )
 
         when {
-            state is AsyncImagePainter.State.Error -> Column(
+            state is AsyncImagePainter.State.Error && !retrying -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
@@ -138,7 +141,7 @@ fun FullscreenImage(
         }
 
         AnimatedVisibility(
-            visible = loading && slow && state !is AsyncImagePainter.State.Error,
+            visible = loading && slow,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(220)),
             modifier = Modifier
@@ -169,6 +172,25 @@ fun FullscreenImage(
 }
 
 private const val INDICATOR_DELAY_MS = 350L
+
+private val RETRY_AFTER_MS = longArrayOf(1_500, 5_000, 15_000)
+
+/** True when a failed load is worth another go: the connection or the site had trouble, rather than the image being gone. */
+internal fun worthRetrying(error: Throwable, attempt: Int): Boolean {
+    if (attempt >= RETRY_AFTER_MS.size) return false
+    val code = (error as? coil.network.HttpException)?.response?.code
+    return if (code != null) code == 408 || code == 429 || code >= 500 else error is java.io.IOException
+}
+
+/** Runs [onRetry] after a wait that grows with [attempt]. */
+@Composable
+internal fun RetryLater(attempt: Int, onRetry: () -> Unit) {
+    val retry by rememberUpdatedState(onRetry)
+    LaunchedEffect(attempt) {
+        delay(RETRY_AFTER_MS[attempt.coerceIn(RETRY_AFTER_MS.indices)])
+        retry()
+    }
+}
 
 /**
  * In-place zoom for the full-screen viewers: pinch anywhere, drag while zoomed, double tap to zoom

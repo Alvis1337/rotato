@@ -1252,6 +1252,7 @@ private fun DiscoverThumbnailGridItem(
 ) {
     val context = LocalContext.current
     var revealed by rememberNsfwRevealed(wallpaper.id)
+    var attempt by remember(wallpaper.id) { mutableIntStateOf(0) }
     var burst by remember { mutableIntStateOf(0) }
     val isBlurred = wallpaper.isNsfw && nsfwBlurEnabled && !revealed
     val hasStaticThumb = wallpaper.thumbUrl.isNotBlank() && !MediaType.isVideoUrl(wallpaper.thumbUrl)
@@ -1299,13 +1300,17 @@ private fun DiscoverThumbnailGridItem(
                     .diskCacheKey(imageUrl)
                     .crossfade(true)
                     .size(256, 256)
+                    .setParameter("attempt", attempt, memoryCacheKey = null)
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().nsfwContentBlur(wallpaper.isNsfw, nsfwBlurEnabled, revealed),
                 loading = { ShimmerBox(Modifier.fillMaxSize()) },
-                error = {
-                    Box(
+                error = { failure ->
+                    if (worthRetrying(failure.result.throwable, attempt)) {
+                        RetryLater(attempt) { attempt++ }
+                        ShimmerBox(Modifier.fillMaxSize())
+                    } else Box(
                         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1402,6 +1407,7 @@ private fun DiscoverGridItem(
     onLongPress: () -> Unit,
     onDoubleTap: (() -> Unit)? = null,
 ) {
+    var attempt by remember(wallpaper.id) { mutableIntStateOf(0) }
     var burst by remember { mutableIntStateOf(0) }
     val ratio = parseAspectRatio(wallpaper.resolution)
         .coerceIn(0.25f, 4f)
@@ -1474,6 +1480,7 @@ private fun DiscoverGridItem(
                     .memoryCacheKey(imageUrl)
                     .diskCacheKey(imageUrl)
                     .crossfade(true)
+                    .setParameter("attempt", attempt, memoryCacheKey = null)
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
@@ -1481,8 +1488,11 @@ private fun DiscoverGridItem(
                 // The small preview appears almost at once and the sharper sample replaces it,
                 // instead of a tile sitting on a shimmer until the large image arrives.
                 loading = { LowResOrShimmer(lowResUrl) },
-                error = {
-                    if (!useFullUrl && gridUrl.isNotBlank() && wallpaper.fullUrl != gridUrl) {
+                error = { failure ->
+                    if (worthRetrying(failure.result.throwable, attempt)) {
+                        RetryLater(attempt) { attempt++ }
+                        LowResOrShimmer(lowResUrl)
+                    } else if (!useFullUrl && gridUrl.isNotBlank() && wallpaper.fullUrl != gridUrl) {
                         LaunchedEffect(Unit) { useFullUrl = true }
                         LowResOrShimmer(lowResUrl)
                     } else {

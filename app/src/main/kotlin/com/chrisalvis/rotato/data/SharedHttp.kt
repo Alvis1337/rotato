@@ -13,6 +13,9 @@ object SharedHttp {
         .addInterceptor(BlockedImageGate.interceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        // Images from one site share a connection. When the phone changes network that connection
+        // can die without a word, and everything on it hung until the read timeout.
+        .pingInterval(10, TimeUnit.SECONDS)
         .build()
 
     /** [base] with other timeouts; the pools and the gate are still shared. */

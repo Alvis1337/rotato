@@ -25,7 +25,6 @@ import com.chrisalvis.rotato.R
 import com.chrisalvis.rotato.RotatoApp
 import com.chrisalvis.rotato.data.BrainrotWallpaper
 import com.chrisalvis.rotato.data.DailyPick
-import com.chrisalvis.rotato.data.LearnedTaste
 import com.chrisalvis.rotato.data.TasteStore
 import com.chrisalvis.rotato.data.LocalListsPreferences
 import com.chrisalvis.rotato.data.RotatoPreferences
@@ -49,7 +48,6 @@ class DailyPickWorker(context: Context, params: WorkerParameters) : CoroutineWor
             ACTION_SAVE -> { saveCurrent(ctx); Result.success() }
             ACTION_ANOTHER -> {
                 DailyPick.current(ctx)?.let {
-                    LearnedTaste(ctx).record(it.tags, LearnedTaste.Signal.SKIPPED)
                     TasteStore.react(ctx, it, like = false)
                 }
                 // From the widget with the notification off, just refresh the widget.
@@ -80,7 +78,6 @@ class DailyPickWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val err = applyWallpaperFromUrl(ctx, wp.fullUrl.ifBlank { wp.sampleUrl }, false, DailyPick.historyItem(wp))
         if (err == null) {
             DailyPick.markApplied(ctx)
-            LearnedTaste(ctx).record(wp.tags, LearnedTaste.Signal.SET_WALLPAPER)
             TasteStore.react(ctx, wp, like = true)
             RotatoWidgetProvider.refreshAll(ctx)
         }
@@ -94,7 +91,6 @@ class DailyPickWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val added = FavoriteWallpaperReceiver.saveWallpaperToFavorites(LocalListsPreferences(ctx), wp)
         DailyPick.markSaved(ctx)
         if (added) {
-            LearnedTaste(ctx).record(wp.tags, LearnedTaste.Signal.SAVED)
             TasteStore.react(ctx, wp, like = true)
         }
         DailyPickWidgetProvider.refreshAll(ctx)

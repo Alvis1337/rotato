@@ -32,7 +32,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chrisalvis.rotato.data.AppErrorLog
-import com.chrisalvis.rotato.data.LearnedTaste
 import com.chrisalvis.rotato.data.TasteStore
 import com.chrisalvis.rotato.data.RotatoPreferences
 import com.chrisalvis.rotato.data.TagTier
@@ -108,10 +107,6 @@ object TastePrompt {
         scope.launch {
             try {
                 TastePreferences(app).addReasons(picked, q.liked, toNsfw)
-                LearnedTaste(app).record(
-                    picked,
-                    if (q.liked) LearnedTaste.Signal.TOLD_LIKED else LearnedTaste.Signal.TOLD_DISLIKED,
-                )
                 TasteStore.tell(app, picked, q.liked, toNsfw)
                 val what = if (picked.size == 1) "\"${picked.first().replace('_', ' ')}\"" else "${picked.size} tags"
                 val taste = if (toNsfw) "NSFW" else "SFW"
